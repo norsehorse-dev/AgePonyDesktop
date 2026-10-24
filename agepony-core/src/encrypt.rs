@@ -52,6 +52,32 @@ impl TempOut {
         ))
     }
 
+    /// Like [`TempOut::create`], but with a temp name distinct from the one
+    /// `create` would pick, for a second in-progress output to the same
+    /// destination (unwrapping a signed bundle while its container is still
+    /// on disk).
+    pub(crate) fn create_alongside(final_path: &Path, tag: &str) -> Result<(Self, File)> {
+        let base = sibling_temp(final_path);
+        let mut name = base.as_os_str().to_os_string();
+        name.push("-");
+        name.push(tag);
+        let tmp = PathBuf::from(name);
+        let file = File::create(&tmp).map_err(io_at(&tmp))?;
+        Ok((
+            Self {
+                tmp,
+                final_path: final_path.to_path_buf(),
+                committed: false,
+            },
+            file,
+        ))
+    }
+
+    /// Where the in-progress output is being written.
+    pub(crate) fn path(&self) -> &Path {
+        &self.tmp
+    }
+
     pub(crate) fn commit(mut self) -> Result<()> {
         fs::rename(&self.tmp, &self.final_path).map_err(io_at(&self.final_path))?;
         self.committed = true;

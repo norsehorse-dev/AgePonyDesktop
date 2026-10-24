@@ -87,6 +87,36 @@ pub enum CoreError {
     /// A signature blob was not a well-formed SSHSIG.
     #[error("not a valid SSH signature")]
     InvalidSignature,
+
+    /// An `ssh-rsa` recipient under 2048 bits. Files already encrypted to one
+    /// still decrypt; new files are not encrypted to it, the same limit age has.
+    #[error("this ssh-rsa key is smaller than 2048 bits, too weak to encrypt to")]
+    WeakRsaRecipient,
+
+    /// An encrypted OpenSSH key asks for more bcrypt rounds than AgePony will
+    /// run, which would hang the app (a crafted key, or a broken one).
+    #[error("this SSH key's bcrypt rounds ({0}) exceed the supported maximum of 10000")]
+    ExcessiveBcryptRounds(u32),
+
+    /// A passphrase file's scrypt work factor needs more memory than this
+    /// computer has available.
+    #[error(
+        "this passphrase file needs {needed_mib} MiB of memory to open (scrypt work factor {log_n}), \
+         and this computer has about {available_mib} MiB available"
+    )]
+    ScryptMemory {
+        /// The file's scrypt log2(N).
+        log_n: u8,
+        /// Memory the work factor needs, in MiB.
+        needed_mib: u64,
+        /// Memory available, in MiB.
+        available_mib: u64,
+    },
+
+    /// A signed-encrypt or verify step failed in a way that is not a bad
+    /// signature (the plaintext changed between passes, a malformed bundle).
+    #[error("{0}")]
+    SignedFile(String),
 }
 
 /// Convenience alias.

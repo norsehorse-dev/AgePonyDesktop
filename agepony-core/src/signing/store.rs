@@ -238,6 +238,7 @@ impl SigningStore {
             PrivateKey::from_openssh(openssh_text).map_err(|_| CoreError::InvalidIdentity)?;
 
         let key = if parsed.is_encrypted() {
+            super::check_bcrypt_rounds(&parsed)?;
             let pass = source_passphrase.ok_or(CoreError::PassphraseRequired)?;
             parsed
                 .decrypt(pass.expose_secret().as_bytes())
@@ -463,6 +464,23 @@ mod tests {
         let v = super::super::verify_detached(sig.as_bytes(), b"hello", super::super::NAMESPACE)
             .expect("verify");
         assert!(v.valid, "{:?}", v.reason);
+    }
+
+    #[test]
+    fn a_key_with_too_many_bcrypt_rounds_is_refused_before_deriving() {
+        // ssh-keygen -a 20000: refused without running bcrypt at all, so this
+        // test is instant even though the key would take a long time to open.
+        let key = include_str!("../../tests/fixtures/ed25519_20000_rounds");
+        let root = scratch("bcrypt-rounds");
+        let mut store = SigningStore::open(&root).expect("open");
+        let pass = SecretString::from("x".to_owned());
+        let err = store
+            .import("Many rounds", key, Some(&pass), None)
+            .unwrap_err();
+        assert!(
+            matches!(err, CoreError::ExcessiveBcryptRounds(20000)),
+            "{err:?}"
+        );
     }
 
     #[test]

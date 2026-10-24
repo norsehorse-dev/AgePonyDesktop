@@ -125,7 +125,7 @@ pub fn load_file_maybe_encrypted(
 fn decrypt_identity_bytes(bytes: &[u8], passphrase: &SecretString) -> Result<Zeroizing<Vec<u8>>> {
     let armored = age::armor::ArmoredReader::new(bytes);
     let decryptor = age::Decryptor::new(armored)?;
-    let identity = crate::passphrase::identity(passphrase.clone());
+    let identity = crate::passphrase::guarded_identity(passphrase.clone());
     let mut reader = decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity))?;
 
     let mut out = Zeroizing::new(Vec::new());

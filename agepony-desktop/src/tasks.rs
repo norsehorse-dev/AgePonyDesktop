@@ -24,7 +24,7 @@
 
 use age::secrecy::SecretString;
 use agepony_core::archive::tar;
-use agepony_core::decrypt::{With, decrypt_file};
+use agepony_core::decrypt::{SignatureCheck, With, decrypt_file};
 use agepony_core::encrypt::{To, encrypt_bytes_to_file, encrypt_file, unique_path};
 use agepony_core::recipient::Parsed;
 use std::path::{Path, PathBuf};
@@ -40,6 +40,26 @@ pub enum Lock {
     Passphrase(SecretString),
 }
 
+/// A signing key to sign with while encrypting (3.0.0). The key file is
+/// loaded on the worker: a protected one costs a deliberately slow scrypt.
+pub struct SignKey {
+    /// The key's file in the signing store.
+    pub path: PathBuf,
+    /// Unlocks it, if it is protected.
+    pub passphrase: Option<SecretString>,
+}
+
+impl SignKey {
+    /// Load the OpenSSH private key text.
+    ///
+    /// # Errors
+    ///
+    /// A missing file, or a wrong or missing passphrase.
+    pub fn load(&self) -> agepony_core::Result<zeroize::Zeroizing<String>> {
+        agepony_core::identity::load_text_maybe_encrypted(&self.path, self.passphrase.as_ref())
+    }
+}
+
 /// What the worker is being asked to do.
 pub enum Job {
     /// Encrypt every file in `inputs`.
@@ -50,6 +70,8 @@ pub enum Job {
         lock: Lock,
         /// ASCII armor the output.
         armor: bool,
+        /// Sign each file too.
+        sign: Option<SignKey>,
     },
     /// Bundle every file in `inputs` into one compact-USTAR archive and encrypt
     /// that to a single `.tar.age`, so a set of files travels as one file.
@@ -62,6 +84,8 @@ pub enum Job {
         armor: bool,
         /// The `.tar.age` to write.
         output: PathBuf,
+        /// Sign the bundle too.
+        sign: Option<SignKey>,
     },
     /// Decrypt every file in `inputs`.
     Decrypt {
@@ -111,7 +135,8 @@ enum Update {
     Progress(f32),
     /// Input that finished, and where its output landed. Both ends, because
     /// the queue keys rows by input and the reveal button wants the output.
-    FileDone(PathBuf, PathBuf),
+    /// A decrypt also carries what its signature turned out to be.
+    FileDone(PathBuf, PathBuf, Option<SignatureCheck>),
     FileFailed(PathBuf, String),
     Finished,
 }
@@ -122,6 +147,8 @@ pub struct Outcome {
     pub input: PathBuf,
     /// Where the output landed.
     pub output: PathBuf,
+    /// For a decrypt: the signature check.
+    pub signature: Option<SignatureCheck>,
 }
 
 /// A running (or finished) batch.
@@ -184,8 +211,12 @@ impl Running {
                     self.progress = overall(self.done.len() + self.failed.len(), f, self.total);
                     changed = true;
                 }
-                Ok(Update::FileDone(input, output)) => {
-                    self.done.push(Outcome { input, output });
+                Ok(Update::FileDone(input, output, signature)) => {
+                    self.done.push(Outcome {
+                        input,
+                        output,
+                        signature,
+                    });
                     self.file_progress = 0.0;
                     self.progress = overall(self.done.len() + self.failed.len(), 0.0, self.total);
                     changed = true;
@@ -259,7 +290,21 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 inputs,
                 lock,
                 armor,
+                sign,
             } => {
+                let key = match sign.as_ref().map(SignKey::load).transpose() {
+                    Ok(k) => k,
+                    Err(e) => {
+                        for input in &inputs {
+                            let _ = send(Update::FileFailed(
+                                input.clone(),
+                                format!("could not unlock the signing key: {e}"),
+                            ));
+                        }
+                        let _ = send(Update::Finished);
+                        return;
+                    }
+                };
                 for input in &inputs {
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
@@ -276,7 +321,38 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     };
 
                     let mut on_progress = file_progress(&tx, &worker_cancel);
-                    let result = encrypt_file(input, &output, to, armor, &mut on_progress);
+                    let result = match (&key, &lock) {
+                        (None, _) => encrypt_file(input, &output, to, armor, &mut on_progress),
+                        (Some(k), Lock::Recipients(r)) => {
+                            let signer =
+                                |m: &[u8], ns: &str| agepony_core::signing::sign_detached(k, m, ns);
+                            agepony_core::signed::encrypt_file(
+                                input,
+                                &output,
+                                r,
+                                armor,
+                                &signer,
+                                &mut on_progress,
+                            )
+                        }
+                        (Some(k), Lock::Passphrase(p)) => {
+                            let signer =
+                                |m: &[u8], ns: &str| agepony_core::signing::sign_detached(k, m, ns);
+                            let name = input.file_name().map_or_else(
+                                || "file".to_owned(),
+                                |n| n.to_string_lossy().into_owned(),
+                            );
+                            agepony_core::signed::encrypt_file_passphrase(
+                                input,
+                                &output,
+                                p.clone(),
+                                &name,
+                                armor,
+                                &signer,
+                                &mut on_progress,
+                            )
+                        }
+                    };
                     report(&send, input, &output, result);
                 }
             }
@@ -285,6 +361,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 lock,
                 armor,
                 output,
+                sign,
             } => {
                 let _ = send(Update::Started(output.clone()));
 
@@ -312,7 +389,11 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     tar::create(&entries)
                         .map_err(|e| e.to_string())
                         .and_then(|tarball| {
+                            let tarball = zeroize::Zeroizing::new(tarball);
                             let out = unique_path(&output);
+                            if let Some(sign) = &sign {
+                                return sign_bundle(&tarball, &out, &lock, armor, sign);
+                            }
                             let to = match &lock {
                                 Lock::Recipients(r) => To::Recipients(r),
                                 Lock::Passphrase(p) => To::Passphrase(p.clone()),
@@ -328,7 +409,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 match result {
                     Ok(out) => {
                         for input in &inputs {
-                            let _ = send(Update::FileDone(input.clone(), out.clone()));
+                            let _ = send(Update::FileDone(input.clone(), out.clone(), None));
                         }
                     }
                     Err(why) => {
@@ -385,8 +466,12 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     };
 
                     let mut on_progress = file_progress(&tx, &worker_cancel);
-                    let result = decrypt_file(input, &output, with, &mut on_progress);
-                    report(&send, input, &output, result);
+                    let _ = match decrypt_file(input, &output, with, &mut on_progress) {
+                        Ok(check) => {
+                            send(Update::FileDone(input.clone(), output.clone(), Some(check)))
+                        }
+                        Err(e) => send(Update::FileFailed(input.clone(), e.to_string())),
+                    };
                 }
             }
             Job::Migrate {
@@ -442,7 +527,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                             let out = unique_path(&dest_dir.join(name));
                             match std::fs::write(&out, out_bytes) {
                                 Ok(()) => {
-                                    let _ = send(Update::FileDone(input.clone(), out));
+                                    let _ = send(Update::FileDone(input.clone(), out, None));
                                 }
                                 Err(e) => {
                                     let _ = send(Update::FileFailed(input.clone(), e.to_string()));
@@ -537,9 +622,51 @@ fn report(
     result: agepony_core::Result<()>,
 ) {
     let _ = match result {
-        Ok(()) => send(Update::FileDone(input.to_path_buf(), output.to_path_buf())),
+        Ok(()) => send(Update::FileDone(
+            input.to_path_buf(),
+            output.to_path_buf(),
+            None,
+        )),
         Err(e) => send(Update::FileFailed(input.to_path_buf(), e.to_string())),
     };
+}
+
+/// Encrypt an in-memory bundle tar, signed, and write it to `out`.
+fn sign_bundle(
+    tarball: &[u8],
+    out: &Path,
+    lock: &Lock,
+    armor: bool,
+    sign: &SignKey,
+) -> Result<PathBuf, String> {
+    let key = sign
+        .load()
+        .map_err(|e| format!("could not unlock the signing key: {e}"))?;
+    let signer = |m: &[u8], ns: &str| agepony_core::signing::sign_detached(&key, m, ns);
+    let bytes = match lock {
+        Lock::Recipients(r) => agepony_core::signed::encrypt_bytes(tarball, r, armor, &signer),
+        Lock::Passphrase(p) => agepony_core::signed::encrypt_bytes_passphrase(
+            tarball,
+            p.clone(),
+            "bundle.tar",
+            armor,
+            &signer,
+        ),
+    }
+    .map_err(|e| e.to_string())?;
+    // A sibling temp file renamed into place, so a failed write leaves nothing
+    // that looks like a finished bundle.
+    let name = out
+        .file_name()
+        .map_or_else(|| "bundle".to_owned(), |n| n.to_string_lossy().into_owned());
+    let tmp = out.with_file_name(format!(".{name}.agepony-partial"));
+    std::fs::write(&tmp, &bytes)
+        .and_then(|()| std::fs::rename(&tmp, out))
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            e.to_string()
+        })?;
+    Ok(out.to_path_buf())
 }
 
 /// Open the OS file manager with `path` selected.

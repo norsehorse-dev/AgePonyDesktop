@@ -474,19 +474,34 @@ fn apply_verdict(app: &mut App, sig: &[u8], message: &[u8]) {
                 .signers
                 .matching(&verdict.signer_wire)
                 .map(|s| (s.id.clone(), s.name.clone()));
+            // A trusted signer's own allowed_signers restrictions (namespace,
+            // validity window, touch) can still refuse a valid signature.
+            let refused = app
+                .signers
+                .matching(&verdict.signer_wire)
+                .and_then(|s| s.refusal(&verdict).map(|why| (s.name.clone(), why)));
             let own_label = app
                 .signing_store
                 .entries()
                 .iter()
                 .find(|e| e.public_wire().as_deref() == Some(verdict.signer_wire.as_slice()))
                 .map(|e| e.label.clone());
-            let trust = if !verdict.valid {
+            // An untouched security-key signature passes only for a trusted
+            // signer whose entry says no-touch-required.
+            let accepted_untouched = verdict.only_missing_touch()
+                && app
+                    .signers
+                    .matching(&verdict.signer_wire)
+                    .is_some_and(|s| s.accepts(&verdict));
+            let trust = if !verdict.valid && !accepted_untouched {
                 Trust::Invalid(
                     verdict
                         .reason
                         .clone()
                         .unwrap_or_else(|| "did not verify".to_owned()),
                 )
+            } else if let Some((name, why)) = refused {
+                Trust::Refused(name, why)
             } else if !app.sign.verify_expect.is_empty() {
                 match &matched {
                     Some((id, name)) if app.sign.verify_expect.contains(id) => {
@@ -546,6 +561,12 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
             }
             Trust::Invalid(reason) => {
                 ui.colored_label(theme::danger_ink(ui), format!("⚠ Not valid: {reason}"));
+            }
+            Trust::Refused(name, why) => {
+                ui.colored_label(
+                    theme::danger_ink(ui),
+                    format!("⚠ Signed by {name}, but not accepted: {why}."),
+                );
             }
         }
         ui.weak(format!("Key type: {}", outcome.key_type));
@@ -629,6 +650,8 @@ pub fn signers_screen(app: &mut App, ui: &mut egui::Ui) {
         });
     });
 
+    import_preview(app, ui);
+
     ui.add_space(theme::space::SM);
     let mut delete: Option<String> = None;
     for s in app.signers.all() {
@@ -639,6 +662,9 @@ pub fn signers_screen(app: &mut App, ui: &mut egui::Ui) {
             });
             if let Some(fp) = s.fingerprint() {
                 ui.add(egui::Label::new(egui::RichText::new(fp).monospace().size(11.0)).wrap());
+            }
+            for line in s.parsed_options().describe() {
+                ui.weak(line);
             }
             if theme::secondary_button(ui, "Remove").clicked() {
                 delete = Some(s.id.clone());
@@ -675,11 +701,69 @@ fn import_allowed_signers(app: &mut App) {
     };
     match std::fs::read_to_string(&path) {
         Ok(text) => {
-            let n = app.signers.import_allowed_signers(&text);
-            app.save_signers();
-            app.status = Some(format!("Imported {n} signer(s)."));
+            let preview = app.signers.preview_allowed_signers(&text);
+            if preview.is_empty() {
+                app.status = Some("No signers found in that file.".to_owned());
+            } else {
+                app.sign.import_preview = Some((text, preview));
+                app.status = None;
+            }
         }
         Err(e) => app.status = Some(format!("Couldn't read the file: {e}")),
+    }
+}
+
+/// What an allowed_signers import would add, restrictions included, before
+/// anything is stored (5.0.1 parity).
+fn import_preview(app: &mut App, ui: &mut egui::Ui) {
+    let Some((text, preview)) = app.sign.import_preview.clone() else {
+        return;
+    };
+    ui.add_space(theme::space::SM);
+    let mut decision = None;
+    theme::card(ui, |ui| {
+        ui.strong("Import these signers?");
+        for p in &preview {
+            ui.add_space(theme::space::TIGHT);
+            ui.horizontal(|ui| {
+                ui.label(&p.name);
+                theme::capsule(ui, &p.key_type, theme::ACCENT);
+                if p.already_trusted {
+                    ui.weak("already trusted, skipped");
+                }
+            });
+            if !p.fingerprint.is_empty() {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&p.fingerprint).monospace().size(11.0))
+                        .wrap(),
+                );
+            }
+            if p.restrictions.is_empty() {
+                ui.weak("No restrictions");
+            }
+            for r in &p.restrictions {
+                ui.weak(r);
+            }
+        }
+        ui.add_space(theme::space::SM);
+        ui.horizontal(|ui| {
+            if theme::primary_button(ui, "Import").clicked() {
+                decision = Some(true);
+            }
+            if theme::secondary_button(ui, "Cancel").clicked() {
+                decision = Some(false);
+            }
+        });
+    });
+    match decision {
+        Some(true) => {
+            let n = app.signers.import_allowed_signers(&text);
+            app.save_signers();
+            app.sign.import_preview = None;
+            app.status = Some(format!("Imported {n} signer(s)."));
+        }
+        Some(false) => app.sign.import_preview = None,
+        None => {}
     }
 }
 

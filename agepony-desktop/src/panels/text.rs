@@ -102,6 +102,13 @@ fn encrypt_options(app: &mut App, ui: &mut egui::Ui) {
         } else {
             recipient_picker(app, ui);
         }
+
+        ui.add_space(theme::space::SM);
+        let mut key_id = app.text.sign_key_id.take();
+        let mut pass = std::mem::take(&mut app.text.sign_passphrase);
+        super::signature::sign_with_picker(app, ui, "text", &mut key_id, &mut pass);
+        app.text.sign_key_id = key_id;
+        app.text.sign_passphrase = pass;
     });
 }
 
@@ -131,6 +138,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
                 {
                     ui.colored_label(theme::PQ_BADGE, "◆");
                 }
+                ui.weak(super::signature::recipient_detail(&entry.recipient));
             });
         }
     }
@@ -138,7 +146,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::TIGHT);
     ui.add(
         egui::TextEdit::multiline(&mut app.text.extra)
-            .hint_text("Or paste recipients, one per line: age1… or age1pq… or ssh-ed25519 …")
+            .hint_text("Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… or ssh-ed25519 …")
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
@@ -166,18 +174,54 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn run_encrypt(app: &mut App) {
-    let input = app.text.input.clone();
+    let input = zeroize::Zeroizing::new(app.text.input.clone());
+
+    let sign = match super::signature::sign_key(
+        app,
+        app.text.sign_key_id.as_ref(),
+        &app.text.sign_passphrase,
+    ) {
+        Ok(s) => s,
+        Err(why) => {
+            app.status = Some(why);
+            return;
+        }
+    };
+    let key = match sign.as_ref().map(crate::tasks::SignKey::load).transpose() {
+        Ok(k) => k,
+        Err(e) => {
+            app.status = Some(format!("Could not unlock the signing key: {e}"));
+            return;
+        }
+    };
+    let signer = |m: &[u8], ns: &str| match &key {
+        Some(k) => agepony_core::signing::sign_detached(k, m, ns),
+        None => Err(agepony_core::CoreError::Signing(
+            "no signing key".to_owned(),
+        )),
+    };
 
     let result = if app.text.use_passphrase {
         if app.text.passphrase.is_empty() {
             app.status = Some("Enter a passphrase first.".to_owned());
             return;
         }
-        agepony_core::encrypt::encrypt_bytes(
-            input.as_bytes(),
-            agepony_core::encrypt::To::Passphrase(SecretString::from(app.text.passphrase.clone())),
-            true,
-        )
+        let pass = SecretString::from(app.text.passphrase.clone());
+        if key.is_some() {
+            agepony_core::signed::encrypt_bytes_passphrase(
+                input.as_bytes(),
+                pass,
+                "text",
+                true,
+                &signer,
+            )
+        } else {
+            agepony_core::encrypt::encrypt_bytes(
+                input.as_bytes(),
+                agepony_core::encrypt::To::Passphrase(pass),
+                true,
+            )
+        }
     } else {
         let strings = collect_recipients(app);
         if strings.is_empty() {
@@ -185,6 +229,9 @@ fn run_encrypt(app: &mut App) {
             return;
         }
         match agepony_core::recipient::parse_all(&strings) {
+            Ok(parsed) if key.is_some() => {
+                agepony_core::signed::encrypt_bytes(input.as_bytes(), &parsed, true, &signer)
+            }
             Ok(parsed) => agepony_core::encrypt::encrypt_bytes(
                 input.as_bytes(),
                 agepony_core::encrypt::To::Recipients(&parsed),
@@ -202,7 +249,12 @@ fn run_encrypt(app: &mut App) {
         Ok(bytes) => match String::from_utf8(bytes) {
             Ok(s) => {
                 app.text.output = TextOutput::Ciphertext(s);
-                app.status = Some("Encrypted. Copy the armored text below.".to_owned());
+                app.text.signature = None;
+                app.status = Some(if key.is_some() {
+                    "Encrypted and signed. Copy the armored text below.".to_owned()
+                } else {
+                    "Encrypted. Copy the armored text below.".to_owned()
+                });
             }
             Err(_) => app.status = Some("Encryption produced non-text output.".to_owned()),
         },
@@ -301,7 +353,7 @@ fn run_decrypt(app: &mut App) {
                 &path,
                 identity_passphrase.as_ref(),
             ) {
-                Ok(ids) => agepony_core::decrypt::decrypt_bytes(
+                Ok(ids) => agepony_core::decrypt::decrypt_bytes_checked(
                     bytes,
                     agepony_core::decrypt::With::Identities(&ids),
                 ),
@@ -316,7 +368,7 @@ fn run_decrypt(app: &mut App) {
                 app.status = Some("Enter the message's passphrase first.".to_owned());
                 return;
             }
-            agepony_core::decrypt::decrypt_bytes(
+            agepony_core::decrypt::decrypt_bytes_checked(
                 bytes,
                 agepony_core::decrypt::With::Passphrase(SecretString::from(
                     app.text.open_passphrase.clone(),
@@ -326,9 +378,10 @@ fn run_decrypt(app: &mut App) {
     };
 
     match result {
-        Ok(plain) => match std::str::from_utf8(&plain) {
+        Ok((plain, check)) => match std::str::from_utf8(&plain) {
             Ok(s) => {
                 app.text.output = TextOutput::Plaintext(zeroize::Zeroizing::new(s.to_owned()));
+                app.text.signature = Some(check);
                 app.status = Some("Decrypted.".to_owned());
             }
             Err(_) => {
@@ -360,6 +413,10 @@ fn output(app: &mut App, ui: &mut egui::Ui) {
     if is_plaintext {
         ui.weak("Shown here only — cleared when you leave this screen or press Escape.");
         ui.add_space(theme::space::TIGHT);
+        if let Some(check) = app.text.signature.clone().filter(|c| c.is_signed()) {
+            super::signature::show(app, ui, &check, "text", None);
+            ui.add_space(theme::space::TIGHT);
+        }
     }
 
     // Bind the read-only editor to the real buffer so the plaintext is not

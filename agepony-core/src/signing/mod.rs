@@ -32,6 +32,7 @@ use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey, PublicKey, Signature, 
 pub mod allowed_signers;
 pub mod mldsa;
 pub mod signers;
+pub mod stanza;
 pub mod store;
 
 /// The SSHSIG namespace AgePony signs and verifies under.
@@ -83,6 +84,26 @@ pub fn sign_detached(openssh_private_key: &str, message: &[u8], namespace: &str)
         .map_err(|e| CoreError::Signing(e.to_string()))
 }
 
+/// The most bcrypt-pbkdf rounds AgePony runs to unlock an imported OpenSSH key.
+/// `ssh-keygen` defaults to 16 and `-a 100` is already a lot; a key asking for
+/// millions would hang the app. Same cap as Android's `BcryptPBKDF.MAX_ROUNDS`.
+pub const MAX_BCRYPT_ROUNDS: u32 = 10_000;
+
+/// Refuse an encrypted OpenSSH key whose bcrypt rounds exceed
+/// [`MAX_BCRYPT_ROUNDS`], before any key derivation runs.
+///
+/// # Errors
+///
+/// [`CoreError::ExcessiveBcryptRounds`].
+pub fn check_bcrypt_rounds(key: &PrivateKey) -> Result<()> {
+    if let ssh_key::Kdf::Bcrypt { rounds, .. } = key.kdf() {
+        if *rounds > MAX_BCRYPT_ROUNDS {
+            return Err(CoreError::ExcessiveBcryptRounds(*rounds));
+        }
+    }
+    Ok(())
+}
+
 /// The result of verifying a detached signature.
 #[derive(Debug, Clone)]
 pub struct Verdict {
@@ -97,6 +118,83 @@ pub struct Verdict {
     pub namespace: String,
     /// `None` when valid; otherwise why it failed.
     pub reason: Option<String>,
+    /// For a security-key signature (`sk-ssh-ed25519@openssh.com`,
+    /// `sk-ecdsa-sha2-nistp256@openssh.com`): whether the key reported a touch
+    /// (the user-presence flag). `None` for every other key type. A valid
+    /// signature without presence is only trusted when the signer's
+    /// allowed_signers entry says `no-touch-required`, as OpenSSH does; see
+    /// [`allowed_signers::AllowedSigner::accepts`].
+    pub user_presence: Option<bool>,
+}
+
+/// The reason given for a security-key signature made without a touch.
+pub const NO_TOUCH_REASON: &str = "the security key was not touched when it signed";
+
+impl Verdict {
+    /// True when the signature is cryptographically sound and fails only
+    /// because a security key reported no touch. An allowed_signers entry with
+    /// `no-touch-required` accepts exactly these.
+    #[must_use]
+    pub fn only_missing_touch(&self) -> bool {
+        !self.valid
+            && self.user_presence == Some(false)
+            && self.reason.as_deref() == Some(NO_TOUCH_REASON)
+    }
+}
+
+/// The SHA-256 and SHA-512 of a message, for verifying a signature over a
+/// message too large to hold in memory. SSHSIG allows either hash; AgePony
+/// writes sha512 but must read what `ssh-keygen` or another tool wrote.
+#[derive(Debug, Clone)]
+pub struct MessageDigests {
+    /// SHA-256 of the message.
+    pub sha256: [u8; 32],
+    /// SHA-512 of the message.
+    pub sha512: [u8; 64],
+}
+
+impl MessageDigests {
+    /// Digest an in-memory message.
+    #[must_use]
+    pub fn of(message: &[u8]) -> Self {
+        use sha2::Digest as _;
+        Self {
+            sha256: sha2::Sha256::digest(message).into(),
+            sha512: sha2::Sha512::digest(message).into(),
+        }
+    }
+}
+
+/// Incremental [`MessageDigests`], fed as plaintext streams past.
+#[derive(Clone, Default)]
+pub struct DigestWriter {
+    sha256: sha2::Sha256,
+    sha512: sha2::Sha512,
+}
+
+impl DigestWriter {
+    /// A fresh hasher.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Feed bytes.
+    pub fn update(&mut self, data: &[u8]) {
+        use sha2::Digest as _;
+        self.sha256.update(data);
+        self.sha512.update(data);
+    }
+
+    /// The finished digests.
+    #[must_use]
+    pub fn finish(self) -> MessageDigests {
+        use sha2::Digest as _;
+        MessageDigests {
+            sha256: self.sha256.finalize().into(),
+            sha512: self.sha512.finalize().into(),
+        }
+    }
 }
 
 /// Verify a detached SSHSIG (armored or raw) over `message`.
@@ -109,6 +207,24 @@ pub fn verify_detached(signature: &[u8], message: &[u8], namespace: &str) -> Res
     if mldsa::is_mldsa_signature(signature) {
         return mldsa::verify(signature, message, namespace);
     }
+    verify_digests(signature, &MessageDigests::of(message), namespace)
+}
+
+/// Verify a detached SSHSIG given only the message's digests, so a large file
+/// is never held in memory. Same results as [`verify_detached`].
+///
+/// # Errors
+///
+/// [`CoreError::InvalidSignature`] for a malformed blob.
+pub fn verify_digests(
+    signature: &[u8],
+    digests: &MessageDigests,
+    namespace: &str,
+) -> Result<Verdict> {
+    use rsa::signature::Verifier as _;
+    if mldsa::is_mldsa_signature(signature) {
+        return mldsa::verify_digest(signature, &digests.sha512, namespace);
+    }
     let sig = decode_armored_or_raw(signature)?;
     let public = PublicKey::from(sig.public_key().clone());
     let key_type = sig.algorithm().as_str().to_owned();
@@ -116,34 +232,72 @@ pub fn verify_detached(signature: &[u8], message: &[u8], namespace: &str) -> Res
         .to_bytes()
         .map_err(|e| CoreError::Signing(e.to_string()))?;
     let env_namespace = sig.namespace().to_owned();
+    let user_presence = sk_user_presence(&sig);
+
+    let fail = |reason: String| Verdict {
+        valid: false,
+        key_type: key_type.clone(),
+        signer_wire: signer_wire.clone(),
+        namespace: env_namespace.clone(),
+        reason: Some(reason),
+        user_presence,
+    };
 
     if env_namespace != namespace {
-        return Ok(Verdict {
-            valid: false,
-            key_type,
-            signer_wire,
-            namespace: env_namespace.clone(),
-            reason: Some(format!(
-                "namespace mismatch: got '{env_namespace}', expected '{namespace}'"
-            )),
-        });
+        return Ok(fail(format!(
+            "namespace mismatch: got '{env_namespace}', expected '{namespace}'"
+        )));
     }
 
-    match public.verify(namespace, message, &sig) {
+    let digest: &[u8] = match sig.hash_alg() {
+        HashAlg::Sha256 => &digests.sha256,
+        HashAlg::Sha512 => &digests.sha512,
+        _ => return Ok(fail("unsupported hash algorithm".to_owned())),
+    };
+
+    // PROTOCOL.sshsig signed data, built from the digest instead of the
+    // message. Byte for byte what ssh-key's SshSig::signed_data produces.
+    let mut signed = Vec::with_capacity(6 + 4 + namespace.len() + 4 + 4 + 6 + 4 + digest.len());
+    signed.extend_from_slice(b"SSHSIG");
+    put_ssh_string(&mut signed, namespace.as_bytes());
+    put_ssh_string(&mut signed, b"");
+    put_ssh_string(&mut signed, sig.hash_alg().as_str().as_bytes());
+    put_ssh_string(&mut signed, digest);
+
+    match sig.public_key().verify(&signed, sig.signature()) {
+        // An untouched security-key signature is not valid, as in OpenSSH and
+        // Android (SSHSigVerifier's allowNoTouch defaults to false). A trusted
+        // signer whose entry says no-touch-required can still accept it; see
+        // Verdict::only_missing_touch.
+        Ok(()) if user_presence == Some(false) => Ok(fail(NO_TOUCH_REASON.to_owned())),
         Ok(()) => Ok(Verdict {
             valid: true,
             key_type,
             signer_wire,
             namespace: env_namespace,
             reason: None,
+            user_presence,
         }),
-        Err(e) => Ok(Verdict {
-            valid: false,
-            key_type,
-            signer_wire,
-            namespace: env_namespace,
-            reason: Some(e.to_string()),
-        }),
+        Err(e) => Ok(fail(e.to_string())),
+    }
+}
+
+fn put_ssh_string(out: &mut Vec<u8>, bytes: &[u8]) {
+    let len = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    out.extend_from_slice(&len.to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// The user-presence bit of a security-key signature, or `None` for other keys.
+/// ssh-key keeps an sk signature as `sig || flags(u8) || counter(u32 BE)`.
+fn sk_user_presence(sig: &SshSig) -> Option<bool> {
+    match sig.algorithm() {
+        Algorithm::SkEd25519 | Algorithm::SkEcdsaSha2NistP256 => {
+            let data = sig.signature().as_bytes();
+            let flags = data.len().checked_sub(5).and_then(|i| data.get(i))?;
+            Some(flags & 0x01 != 0)
+        }
+        _ => None,
     }
 }
 

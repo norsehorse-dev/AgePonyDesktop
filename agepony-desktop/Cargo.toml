@@ -73,6 +73,19 @@ anyhow = "1"
 serde.workspace = true
 serde_json.workspace = true
 qrcode = { version = "0.14.1", default-features = false }
+# The window handle, for screen-capture protection (3.0.0, platform.rs).
+raw-window-handle = "0.6"
+
+# Screen-capture protection and the memory probe go through each OS's own API.
+# These are the same crates winit already pulls in for the window; only the
+# feature flags are new.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWindow", "NSView", "NSResponder", "NSGraphics"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
 
 [dev-dependencies]
 ttf-parser = "0.25.1"

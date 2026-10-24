@@ -34,6 +34,70 @@ pub const WORK_FACTOR: u8 = 18;
 /// swap until the user force-quits.
 pub const MAX_WORK_FACTOR: u8 = 22;
 
+/// Reports how much memory scrypt may use, in bytes, or `None` when unknown.
+/// The desktop crate installs one per platform with [`set_memory_probe`];
+/// without one, Linux reads `/proc/meminfo` and other systems are not checked.
+pub type MemoryProbe = fn() -> Option<u64>;
+
+static MEMORY_PROBE: std::sync::OnceLock<MemoryProbe> = std::sync::OnceLock::new();
+
+/// Install the platform memory probe. The first call wins.
+pub fn set_memory_probe(probe: MemoryProbe) {
+    let _ = MEMORY_PROBE.set(probe);
+}
+
+/// `MemAvailable` from `/proc/meminfo`, in bytes.
+#[must_use]
+pub fn linux_mem_available() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/meminfo").ok()?;
+    let line = text.lines().find(|l| l.starts_with("MemAvailable:"))?;
+    let kib: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    kib.checked_mul(1024)
+}
+
+fn available_memory() -> Option<u64> {
+    match MEMORY_PROBE.get() {
+        Some(probe) => probe(),
+        None if cfg!(target_os = "linux") => linux_mem_available(),
+        None => None,
+    }
+}
+
+/// Memory scrypt needs at work factor `log_n` with age's r = 8: 128 * r * N.
+#[must_use]
+pub fn scrypt_memory(log_n: u8) -> u64 {
+    1024_u64.checked_shl(u32::from(log_n)).unwrap_or(u64::MAX)
+}
+
+/// Refuse a work factor whose memory need exceeds what is available, so a
+/// file made by a tool that benchmarks a big machine (rage picks 2^20 or more
+/// on a fast desktop) gets a clear message instead of an aborted process.
+/// Anything up to AgePony's own [`WORK_FACTOR`] is always allowed, and so is
+/// everything when the probe cannot tell.
+///
+/// # Errors
+///
+/// [`crate::CoreError::ScryptMemory`].
+pub fn check_memory(log_n: u8) -> Result<()> {
+    check_memory_against(log_n, available_memory())
+}
+
+fn check_memory_against(log_n: u8, available: Option<u64>) -> Result<()> {
+    if log_n <= WORK_FACTOR || log_n > MAX_WORK_FACTOR {
+        // Above the max, age's own ExcessiveWork error is the right message.
+        return Ok(());
+    }
+    let needed = scrypt_memory(log_n);
+    match available {
+        Some(avail) if needed > avail => Err(crate::CoreError::ScryptMemory {
+            log_n,
+            needed_mib: needed / (1024 * 1024),
+            available_mib: avail / (1024 * 1024),
+        }),
+        _ => Ok(()),
+    }
+}
+
 /// A passphrase recipient fixed at [`WORK_FACTOR`], whatever the hardware.
 pub fn recipient(passphrase: SecretString) -> age::scrypt::Recipient {
     let mut recipient = age::scrypt::Recipient::new(passphrase);
@@ -46,6 +110,46 @@ pub fn identity(passphrase: SecretString) -> age::scrypt::Identity {
     let mut identity = age::scrypt::Identity::new(passphrase);
     identity.set_max_work_factor(MAX_WORK_FACTOR);
     identity
+}
+
+/// Refuses a passphrase file whose scrypt work factor needs more memory than
+/// is available, before scrypt allocates it (Android's #12, for desktop: a
+/// failed allocation aborts the process, which looks like a crash).
+pub struct ScryptGuard {
+    inner: age::scrypt::Identity,
+}
+
+impl age::Identity for ScryptGuard {
+    fn unwrap_stanza(
+        &self,
+        stanza: &age_core::format::Stanza,
+    ) -> Option<std::result::Result<age_core::format::FileKey, age::DecryptError>> {
+        self.inner.unwrap_stanza(stanza)
+    }
+
+    fn unwrap_stanzas(
+        &self,
+        stanzas: &[age_core::format::Stanza],
+    ) -> Option<std::result::Result<age_core::format::FileKey, age::DecryptError>> {
+        for s in stanzas.iter().filter(|s| s.tag == "scrypt") {
+            if let Some(log_n) = s.args.get(1).and_then(|a| a.parse::<u8>().ok()) {
+                if let Err(e) = check_memory(log_n) {
+                    return Some(Err(age::DecryptError::Io(std::io::Error::other(
+                        e.to_string(),
+                    ))));
+                }
+            }
+        }
+        self.inner.unwrap_stanzas(stanzas)
+    }
+}
+
+/// [`identity`] behind the memory check: what every AgePony decrypt with a
+/// passphrase uses, files and identity files alike.
+pub fn guarded_identity(passphrase: SecretString) -> ScryptGuard {
+    ScryptGuard {
+        inner: identity(passphrase),
+    }
 }
 
 /// An encryptor for a passphrase, at AgePony's fixed work factor.
@@ -103,6 +207,27 @@ mod tests {
         let mut out = Vec::new();
         std::io::Read::read_to_end(&mut reader, &mut out)?;
         Ok(out)
+    }
+
+    #[test]
+    fn memory_check_refuses_only_what_does_not_fit() {
+        assert_eq!(scrypt_memory(18), 256 * 1024 * 1024);
+        assert_eq!(scrypt_memory(22), 4 * 1024 * 1024 * 1024);
+        let gib = 1024 * 1024 * 1024;
+        // 2^22 (4 GiB) with 2 GiB available: refused with the numbers.
+        let err = check_memory_against(22, Some(2 * gib)).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::CoreError::ScryptMemory {
+                log_n: 22,
+                needed_mib: 4096,
+                available_mib: 2048
+            }
+        ));
+        // Fits: allowed. Unknown: allowed. Our own work factor: always allowed.
+        assert!(check_memory_against(22, Some(8 * gib)).is_ok());
+        assert!(check_memory_against(22, None).is_ok());
+        assert!(check_memory_against(18, Some(1)).is_ok());
     }
 
     #[test]

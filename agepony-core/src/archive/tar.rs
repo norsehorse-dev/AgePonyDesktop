@@ -14,7 +14,7 @@
 
 use crate::error::{CoreError, Result};
 
-const BLOCK: usize = 512;
+pub(crate) const BLOCK: usize = 512;
 const NAME_MAX: usize = 100;
 const MODE_0644: u64 = 0o644;
 
@@ -90,9 +90,34 @@ pub fn extract(archive: &[u8]) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// Parse one 512-byte header block: `Ok(None)` for the all-zero end marker,
+/// otherwise the entry's name and size. The checksum is verified.
+///
+/// # Errors
+///
+/// A bad checksum or numeric field.
+pub(crate) fn parse_header(block: &[u8]) -> Result<Option<(String, u64)>> {
+    if block.len() != BLOCK {
+        return Err(tar_err("truncated header"));
+    }
+    if block.iter().all(|&b| b == 0) {
+        return Ok(None);
+    }
+    verify_checksum(block)?;
+    let name = read_string(block, 0, NAME_MAX);
+    let size = read_octal(block, 124, 12)?;
+    Ok(Some((name, size)))
+}
+
+/// Padding after `size` bytes of entry data.
+pub(crate) fn padding(size: u64) -> usize {
+    let rem = usize::try_from(size % BLOCK as u64).unwrap_or(0);
+    if rem == 0 { 0 } else { BLOCK - rem }
+}
+
 // -------------------------------------------------------------- internals ---
 
-fn header(name: &str, size: u64, mtime: u64) -> Result<[u8; BLOCK]> {
+pub(crate) fn header(name: &str, size: u64, mtime: u64) -> Result<[u8; BLOCK]> {
     let name_bytes = name.as_bytes();
     if name_bytes.len() > NAME_MAX {
         return Err(tar_err("name too long for USTAR (max 100)"));

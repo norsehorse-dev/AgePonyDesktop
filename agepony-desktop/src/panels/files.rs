@@ -35,6 +35,7 @@ pub fn add_paths(app: &mut App, paths: Vec<PathBuf>) -> usize {
             action,
             size,
             outcome: None,
+            signature: None,
         });
         added += 1;
     }
@@ -215,6 +216,18 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
         }
     };
 
+    let sign = match super::signature::sign_key(
+        app,
+        app.files.sign_key_id.as_ref(),
+        &app.files.sign_passphrase,
+    ) {
+        Ok(s) => s,
+        Err(why) => {
+            app.status = Some(why);
+            return;
+        }
+    };
+
     let repaint = {
         let ctx = ctx.clone();
         move || ctx.request_repaint()
@@ -232,12 +245,14 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
             lock,
             armor: app.files.armor,
             output: dir.join("bundle.tar.age"),
+            sign,
         }
     } else {
         tasks::Job::Encrypt {
             inputs,
             lock,
             armor: app.files.armor,
+            sign,
         }
     };
     app.files.seal_job = Some(tasks::spawn(job, repaint));
@@ -341,6 +356,13 @@ fn seal_options(app: &mut App, ui: &mut egui::Ui) {
         } else {
             recipient_picker(app, ui);
         }
+
+        ui.add_space(theme::space::SM);
+        let mut key_id = app.files.sign_key_id.take();
+        let mut pass = std::mem::take(&mut app.files.sign_passphrase);
+        super::signature::sign_with_picker(app, ui, "files", &mut key_id, &mut pass);
+        app.files.sign_key_id = key_id;
+        app.files.sign_passphrase = pass;
     });
 }
 
@@ -370,6 +392,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
                 {
                     ui.colored_label(theme::PQ_BADGE, "◆");
                 }
+                ui.weak(super::signature::recipient_detail(&entry.recipient));
                 if let Some(note) = entry.note.as_deref().filter(|n| !n.trim().is_empty()) {
                     ui.weak(note);
                 }
@@ -380,7 +403,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::TIGHT);
     ui.add(
         egui::TextEdit::multiline(&mut app.files.extra)
-            .hint_text("Or paste recipients, one per line: age1… or age1pq… or ssh-ed25519 …")
+            .hint_text("Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… or ssh-ed25519 …")
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
@@ -501,6 +524,8 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
 
     let mut remove: Option<usize> = None;
     let mut reveal: Option<PathBuf> = None;
+    let mut verdicts: Vec<(usize, agepony_core::decrypt::SignatureCheck, Option<String>)> =
+        Vec::new();
 
     for (i, row) in app
         .files
@@ -536,6 +561,27 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
                 reveal = Some(output.clone());
             }
         }
+        if let Some(check) = row.signature.as_ref().filter(|c| c.is_signed()) {
+            let saved = match &row.outcome {
+                Some(Ok(out)) => out.file_name().map(|n| n.to_string_lossy().into_owned()),
+                _ => None,
+            };
+            verdicts.push((i, check.clone(), saved));
+        }
+        ui.add_space(theme::space::SM);
+    }
+
+    // Verdicts are drawn after the loop: trusting a signer needs `&mut App`,
+    // which the row iteration holds borrowed.
+    for (i, check, saved) in verdicts {
+        let name = app
+            .files
+            .queue
+            .get(i)
+            .and_then(|q| q.path.file_name())
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        ui.weak(format!("Signature on {name}"));
+        super::signature::show(app, ui, &check, &format!("file-{i}"), saved.as_deref());
         ui.add_space(theme::space::SM);
     }
 
@@ -690,6 +736,7 @@ mod tests {
             action: FileAction::Seal,
             size: Some(4_400_000),
             outcome: None,
+            signature: None,
         };
         assert_eq!(pending_detail(&seal), "4.2 MiB → report.pdf.age");
 
@@ -698,6 +745,7 @@ mod tests {
             action: FileAction::Open,
             size: None,
             outcome: None,
+            signature: None,
         };
         assert_eq!(pending_detail(&open), "→ report.pdf");
     }

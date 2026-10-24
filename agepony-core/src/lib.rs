@@ -15,6 +15,7 @@
 //! - [`vault`] — keeping the store and the book consistent with each other
 //! - [`encrypt`] / [`decrypt`] — streaming file operations with progress
 //! - [`pq`] — the standardised `mlkem768x25519` recipient (Phase 4)
+//! - [`piv`] — the `piv-p256` (`age1yubikey1…`) recipient
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -30,6 +31,7 @@
     )
 )]
 
+pub mod agev1;
 pub mod archive;
 pub mod book;
 pub mod clock;
@@ -39,9 +41,11 @@ pub mod error;
 pub mod identity;
 pub mod migrate;
 pub mod passphrase;
+pub mod piv;
 pub mod porting;
 pub mod pq;
 pub mod recipient;
+pub mod signed;
 pub mod signing;
 pub mod store;
 pub mod vault;

@@ -40,6 +40,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.weak("Auto follows the system. The choice is remembered.");
     });
 
+    // ---- privacy ---------------------------------------------------------
+    theme::card(ui, |ui| {
+        theme::section(ui, "Screenshots");
+        ui.add_space(theme::space::SM);
+        if crate::platform::capture_protection_supported() {
+            ui.checkbox(
+                &mut app.allow_screenshots,
+                "Allow screenshots and screen sharing",
+            );
+            ui.add_space(theme::space::TIGHT);
+            ui.weak(
+                "Off by default: screenshots, screen recordings and screen sharing show the \
+                 AgePony window as blank, so a decrypted note or a key doesn't end up in one \
+                 by accident. It asks the system politely; it can't stop software that \
+                 ignores the request, and some newer macOS capture tools do.",
+            );
+        } else {
+            ui.weak(
+                "Linux has no way for an app to keep its window out of screenshots or screen \
+                 sharing, under X11 or Wayland, so AgePony can't offer this here.",
+            );
+        }
+    });
+
     // ---- storage ---------------------------------------------------------
     theme::card(ui, |ui| {
         theme::section(ui, "Storage");

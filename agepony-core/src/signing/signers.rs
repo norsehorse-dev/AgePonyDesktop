@@ -47,6 +47,12 @@ pub struct StoredSigner {
     /// An optional comment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comment: Option<String>,
+    /// The allowed_signers options field, verbatim (`namespaces=`,
+    /// `valid-before=`, `no-touch-required`, ...). Kept, enforced when
+    /// verifying, and written back on export. Before 3.0.0 it was dropped on
+    /// import, so a signer imported earlier has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub options: Option<String>,
     /// Where it came from.
     pub source: SignerSource,
     /// RFC 3339 creation date, UTC.
@@ -66,7 +72,30 @@ impl StoredSigner {
         super::fingerprint(&self.public_wire()?).ok()
     }
 
-    /// One `allowed_signers` entry for this signer, for export.
+    /// The options, parsed.
+    #[must_use]
+    pub fn parsed_options(&self) -> super::allowed_signers::Options {
+        super::allowed_signers::Options::parse(self.options.as_deref())
+    }
+
+    /// Whether this signer's entry accepts `verdict` now (namespace, validity
+    /// window, touch). Call only for a verdict whose key is this signer's.
+    #[must_use]
+    pub fn accepts(&self, verdict: &super::Verdict) -> bool {
+        self.parsed_options()
+            .accepts(verdict, crate::clock::now_unix())
+    }
+
+    /// Why this signer's entry refuses `verdict` now, or `None`.
+    #[must_use]
+    pub fn refusal(&self, verdict: &super::Verdict) -> Option<String> {
+        self.parsed_options()
+            .refusal(verdict, crate::clock::now_unix())
+    }
+
+    /// One `allowed_signers` entry for this signer, for export. Stored options
+    /// win; `namespace_restricted` only adds `namespaces="agepony"` to an entry
+    /// that has no options of its own.
     #[must_use]
     pub fn to_allowed_signer(
         &self,
@@ -74,12 +103,29 @@ impl StoredSigner {
     ) -> super::allowed_signers::AllowedSigner {
         super::allowed_signers::AllowedSigner {
             principals: vec![self.name.clone()],
-            options: namespace_restricted.then(|| format!("namespaces=\"{}\"", super::NAMESPACE)),
+            options: self.options.clone().or_else(|| {
+                namespace_restricted.then(|| format!("namespaces=\"{}\"", super::NAMESPACE))
+            }),
             key_type: self.key_type.clone(),
             key_base64: self.public_wire_b64.clone(),
             comment: self.comment.clone(),
         }
     }
+}
+
+/// One line of an allowed_signers import, described before importing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportPreview {
+    /// The first principal (the name it will be stored under).
+    pub name: String,
+    /// Key algorithm.
+    pub key_type: String,
+    /// `SHA256:…` fingerprint (empty if the key would not parse).
+    pub fingerprint: String,
+    /// The options in plain words; empty when unrestricted.
+    pub restrictions: Vec<String>,
+    /// The key is already in the list (it will be skipped).
+    pub already_trusted: bool,
 }
 
 /// The trusted-signers list.
@@ -192,11 +238,35 @@ impl Signers {
             key_type,
             public_wire_b64: BASE64.encode(wire),
             comment: None,
+            options: None,
             source,
             created: crate::clock::now_rfc3339(),
         };
         self.signers.insert(0, signer.clone());
         Ok(signer)
+    }
+
+    /// What importing `text` would do, entry by entry, for the import preview:
+    /// the principal, the key's fingerprint, the restrictions in words, and
+    /// whether the key is already trusted.
+    #[must_use]
+    pub fn preview_allowed_signers(&self, text: &str) -> Vec<ImportPreview> {
+        super::allowed_signers::parse(text)
+            .into_iter()
+            .map(|e| {
+                let wire = e.public_key_wire();
+                ImportPreview {
+                    name: e.principals.first().cloned().unwrap_or_default(),
+                    key_type: e.key_type.clone(),
+                    fingerprint: wire
+                        .as_deref()
+                        .and_then(|w| super::fingerprint(w).ok())
+                        .unwrap_or_default(),
+                    restrictions: e.parsed_options().describe(),
+                    already_trusted: wire.as_deref().is_some_and(|w| self.matching(w).is_some()),
+                }
+            })
+            .collect()
     }
 
     /// Import every entry of an `allowed_signers` file body. Returns how many
@@ -260,6 +330,7 @@ impl Signers {
             key_type: entry.key_type.clone(),
             public_wire_b64: entry.key_base64.clone(),
             comment: entry.comment.clone(),
+            options: entry.options.clone().filter(|o| !o.is_empty()),
             source,
             created: crate::clock::now_rfc3339(),
         };
@@ -284,6 +355,48 @@ mod tests {
     use super::*;
 
     const ED_PUB: &str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHPufhC9ET6WoSU5oEErYNpBN4bTw2ZUA4wiyIYIOPlU kevin@agepony";
+
+    #[test]
+    fn options_survive_import_and_export_and_are_previewed() {
+        let mut s = Signers::default();
+        let file = format!("alice namespaces=\"agepony\",valid-before=\"20991231Z\" {ED_PUB}\n");
+        let preview = s.preview_allowed_signers(&file);
+        assert_eq!(preview.len(), 1);
+        assert_eq!(preview[0].name, "alice");
+        assert!(
+            preview[0]
+                .restrictions
+                .iter()
+                .any(|r| r.contains("Only namespaces: agepony"))
+        );
+        assert!(
+            preview[0]
+                .restrictions
+                .iter()
+                .any(|r| r.starts_with("Valid before 2099-12-31"))
+        );
+        assert!(!preview[0].already_trusted);
+
+        assert_eq!(s.import_allowed_signers(&file), 1);
+        let stored = &s.all()[0];
+        assert_eq!(
+            stored.options.as_deref(),
+            Some("namespaces=\"agepony\",valid-before=\"20991231Z\"")
+        );
+        let exported = s.export_allowed_signers(true);
+        assert!(
+            exported.contains("valid-before=\"20991231Z\""),
+            "{exported}"
+        );
+        assert!(s.preview_allowed_signers(&file)[0].already_trusted);
+    }
+
+    #[test]
+    fn signers_saved_before_options_existed_still_load() {
+        let json = r#"{"version":1,"signers":[{"id":"signer-001","name":"k","key_type":"ssh-ed25519","public_wire_b64":"AAAA","source":"pasteKey","created":"2026-01-01T00:00:00Z"}]}"#;
+        let s: Signers = serde_json::from_str(json).unwrap();
+        assert!(s.all()[0].options.is_none());
+    }
 
     #[test]
     fn add_paste_and_match_by_wire() {

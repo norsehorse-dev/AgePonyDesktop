@@ -171,13 +171,18 @@ fn parse_secret(secret: &str) -> Result<([u8; 32], [u8; 32])> {
 // ---- the composite representative -------------------------------------------
 
 fn representative(namespace: &str, message: &[u8]) -> Vec<u8> {
+    let digest: [u8; 64] = Sha512::digest(message).into();
+    representative_digest(namespace, &digest)
+}
+
+fn representative_digest(namespace: &str, message_sha512: &[u8; 64]) -> Vec<u8> {
     // The SSHSIG signed blob (PROTOCOL.sshsig), hash_algorithm = sha512.
     let mut signed = Vec::new();
     signed.extend_from_slice(b"SSHSIG");
     put_str(&mut signed, namespace.as_bytes());
     put_str(&mut signed, b"");
     put_str(&mut signed, b"sha512");
-    put_str(&mut signed, &Sha512::digest(message));
+    put_str(&mut signed, message_sha512);
     // m' = PREFIX || LABEL || u8(ctxlen=0) || SHA512(signed)
     let mut m = Vec::with_capacity(PREFIX.len() + LABEL.len() + 1 + 64);
     m.extend_from_slice(PREFIX);
@@ -297,6 +302,19 @@ fn envelope_name(signature: &[u8]) -> Result<Vec<u8>> {
 /// # Errors
 /// [`CoreError::InvalidSignature`] if the blob is structurally malformed.
 pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdict> {
+    let digest: [u8; 64] = Sha512::digest(message).into();
+    verify_digest(signature, &digest, namespace)
+}
+
+/// [`verify`] given SHA-512(message) instead of the message, for large files.
+///
+/// # Errors
+/// [`CoreError::InvalidSignature`] if the blob is structurally malformed.
+pub fn verify_digest(
+    signature: &[u8],
+    message_sha512: &[u8; 64],
+    namespace: &str,
+) -> Result<Verdict> {
     use ed25519_dalek::Verifier as _;
     let raw = dearmor(signature)?;
     let mut r = Reader::new(&raw);
@@ -339,6 +357,7 @@ pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdi
 
     if env_ns != namespace.as_bytes() {
         return Ok(Verdict {
+            user_presence: None,
             valid: false,
             key_type,
             signer_wire,
@@ -350,6 +369,7 @@ pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdi
     }
     if hash_alg != b"sha512" {
         return Ok(Verdict {
+            user_presence: None,
             valid: false,
             key_type,
             signer_wire,
@@ -358,7 +378,7 @@ pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdi
         });
     }
 
-    let m = representative(namespace, message);
+    let m = representative_digest(namespace, message_sha512);
 
     let vk_enc = ml_dsa::EncodedVerifyingKey::<MlDsa44>::try_from(mldsa_pk)
         .map_err(|_| CoreError::InvalidSignature)?;
@@ -378,6 +398,7 @@ pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdi
 
     if mldsa_ok && ed_ok {
         Ok(Verdict {
+            user_presence: None,
             valid: true,
             key_type,
             signer_wire,
@@ -386,6 +407,7 @@ pub fn verify(signature: &[u8], message: &[u8], namespace: &str) -> Result<Verdi
         })
     } else {
         Ok(Verdict {
+            user_presence: None,
             valid: false,
             key_type,
             signer_wire,

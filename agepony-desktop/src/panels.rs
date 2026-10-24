@@ -5,4 +5,5 @@ pub mod identities;
 pub mod recipients;
 pub mod settings;
 pub mod sign;
+pub mod signature;
 pub mod text;

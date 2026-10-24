@@ -44,6 +44,15 @@ rsa = "0.9"
 sha2_rsa = { package = "sha2", version = "0.10", features = ["oid"] }
 # OsRng for generating SSH signing keys. rand_core 0.6 matches ssh-key's.
 rand_core = { version = "0.6.4", features = ["getrandom"] }
+# piv-p256 (age1yubikey1) recipients: P-256 ECDH. The same p256 the age crate
+# and ssh-key already pull in; only the ecdh feature is new.
+p256 = { version = "0.13", features = ["ecdh"] }
+# The age header MAC, for signed files whose header AgePony writes itself
+# (the age crate appends a random grease stanza the v2 signature cannot cover).
+hmac = "0.13"
+# allowed_signers valid-after / valid-before are local time unless suffixed Z,
+# as ssh-keygen reads them, which needs the local zone (DST included).
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
 age-core.workspace = true

@@ -5,12 +5,16 @@
 //! no stdout, so `agepony-cli` exists as a second, console-subsystem binary
 //! over exactly this code.
 
-#![forbid(unsafe_code)]
+// deny, not forbid: `platform` is the one module that needs `unsafe`, for the
+// OS calls behind screen-capture protection and the memory probe, and it says
+// so with an `allow` of its own. Everything else stays unsafe-free.
+#![deny(unsafe_code)]
 
 pub mod app;
 pub mod cli;
 pub mod mark;
 pub mod panels;
+pub mod platform;
 pub mod qr;
 pub mod tasks;
 pub mod theme;
@@ -42,6 +46,8 @@ pub fn run_gui() -> eframe::Result {
             .with_icon(icon),
         ..Default::default()
     };
+
+    agepony_core::passphrase::set_memory_probe(platform::memory_for_scrypt);
 
     eframe::run_native(
         "AgePony",

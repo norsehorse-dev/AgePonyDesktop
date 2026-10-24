@@ -8,6 +8,11 @@
 //! So: UTC only, RFC 3339, seconds resolution. The civil-date conversion is
 //! Howard Hinnant's `civil_from_days`, which is exact for the whole
 //! proleptic Gregorian range.
+//!
+//! One exception lives elsewhere: allowed_signers `valid-after`/`valid-before`
+//! are local time unless suffixed `Z`, as ssh-keygen reads them, and only a
+//! real time-zone database gets DST right. That parse uses `chrono` (in
+//! `signing::allowed_signers`); everything here stays dependency-free.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,6 +36,26 @@ pub fn from_unix_seconds(secs: u64) -> String {
     let (y, m, d) = civil_from_days(days);
     let (h, min, s) = (rem / 3600, (rem % 3600) / 60, rem % 60);
     format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+}
+
+/// The current Unix time in seconds (0 if the clock is before 1970).
+#[must_use]
+pub fn now_unix() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Unix seconds as a short UTC date and time, e.g. `2026-08-01 18:32 UTC`,
+/// for showing a validity window.
+#[must_use]
+pub fn format_unix(secs: i64) -> String {
+    let full = from_unix_seconds(u64::try_from(secs).unwrap_or(0));
+    // "2026-08-01T18:32:07Z" -> "2026-08-01 18:32 UTC"
+    match (full.get(..10), full.get(11..16)) {
+        (Some(d), Some(t)) => format!("{d} {t} UTC"),
+        _ => full,
+    }
 }
 
 /// An RFC 3339 UTC string for `days` before now. RFC 3339 UTC strings sort

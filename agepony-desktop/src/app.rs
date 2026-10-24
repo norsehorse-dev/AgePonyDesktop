@@ -120,6 +120,8 @@ pub struct QueuedFile {
     /// from the finished job, so a row keeps its answer after the job object
     /// is gone and a re-run knows to leave it alone.
     pub outcome: Option<Result<PathBuf, String>>,
+    /// For a decrypted file: what its signature turned out to be.
+    pub signature: Option<agepony_core::decrypt::SignatureCheck>,
 }
 
 /// Where the decrypt panel gets its identity.
@@ -153,6 +155,10 @@ pub struct FilesState {
     pub armor: bool,
     /// Bundle several seal files into one `.tar.age` instead of one each.
     pub bundle: bool,
+    /// Sign while sealing with this signing key (3.0.0).
+    pub sign_key_id: Option<String>,
+    /// Unlocks that signing key, if it is protected.
+    pub sign_passphrase: String,
 
     // ---- opening --------------------------------------------------------
     /// Where the identity comes from.
@@ -181,6 +187,7 @@ impl FilesState {
         for done in &job.done {
             if let Some(row) = self.queue.iter_mut().find(|q| q.path == done.input) {
                 row.outcome = Some(Ok(done.output.clone()));
+                row.signature.clone_from(&done.signature);
             }
         }
         for (input, why) in &job.failed {
@@ -282,6 +289,10 @@ pub struct TextState {
     pub use_passphrase: bool,
     /// The sealing passphrase.
     pub passphrase: String,
+    /// Sign while sealing with this signing key (3.0.0).
+    pub sign_key_id: Option<String>,
+    /// Unlocks that signing key, if it is protected.
+    pub sign_passphrase: String,
 
     // ---- decrypt --------------------------------------------------------
     /// Where the identity comes from.
@@ -290,6 +301,8 @@ pub struct TextState {
     pub identity_passphrase: String,
     /// The passphrase for a passphrase-encrypted message.
     pub open_passphrase: String,
+    /// The last decrypted message's signature check.
+    pub signature: Option<agepony_core::decrypt::SignatureCheck>,
 }
 
 impl TextState {
@@ -297,7 +310,9 @@ impl TextState {
     pub fn clear_secrets(&mut self) {
         self.input.clear();
         self.output = TextOutput::Empty;
+        self.signature = None;
         self.passphrase.clear();
+        self.sign_passphrase.clear();
         self.identity_passphrase.clear();
         self.open_passphrase.clear();
     }
@@ -324,6 +339,10 @@ pub enum Trust {
     /// Cryptographically valid, but not from one of the signers the user said
     /// they expected (issue #5). Carries who actually signed.
     Unexpected(String),
+    /// Valid and from a trusted signer, but that signer's allowed_signers
+    /// restrictions refuse it (namespace, validity window, no touch). The
+    /// name, and why.
+    Refused(String, String),
     /// The signature did not verify: why.
     Invalid(String),
 }
@@ -389,6 +408,9 @@ pub struct SignState {
     pub new_signer_name: String,
     /// The SSH public-key line for a trusted signer being pasted.
     pub new_signer_line: String,
+    /// An allowed_signers file read but not yet imported: its text, and what
+    /// importing it would do, for the user to confirm.
+    pub import_preview: Option<(String, Vec<agepony_core::signing::signers::ImportPreview>)>,
 }
 
 /// State for the "upgrade to quantum-safe" migration on the Settings screen.
@@ -473,6 +495,10 @@ struct Prefs {
     show_qr: bool,
     #[serde(default)]
     theme: ThemeChoice,
+    /// Let screenshots and screen sharing see the window (3.0.0). Off by
+    /// default, as on Android.
+    #[serde(default)]
+    allow_screenshots: bool,
 }
 
 /// Light, dark, or whatever the desktop is set to.
@@ -558,6 +584,16 @@ pub struct App {
     /// Set once the theme has been pushed into egui, so it is applied on the
     /// first frame rather than only when changed.
     theme_applied: bool,
+    /// Let screenshots and screen sharing see the window.
+    pub allow_screenshots: bool,
+    /// Names typed into "trust this signer" boxes under decrypt verdicts,
+    /// keyed by which verdict they belong to.
+    pub verdict_names: std::collections::HashMap<String, String>,
+    /// The capture setting last pushed to the OS window, so it is re-applied
+    /// only when it changes.
+    capture_applied: Option<bool>,
+    /// Whether a capture-protection failure has been reported already.
+    capture_error_shown: bool,
 }
 
 impl App {
@@ -655,6 +691,10 @@ impl App {
             wipe_confirm: String::new(),
             theme: prefs.theme,
             theme_applied: false,
+            allow_screenshots: prefs.allow_screenshots,
+            verdict_names: std::collections::HashMap::new(),
+            capture_applied: None,
+            capture_error_shown: false,
         }
     }
 
@@ -868,14 +908,30 @@ impl eframe::App for App {
                 decrypt_source: self.files.source,
                 show_qr: self.identities.show_qr,
                 theme: self.theme,
+                allow_screenshots: self.allow_screenshots,
             },
         );
     }
 
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.theme_applied {
             self.theme.apply(ctx);
             self.theme_applied = true;
+        }
+        if self.capture_applied != Some(self.allow_screenshots) {
+            // On failure (the window may not exist yet on the first frames) it
+            // is retried next frame; the message is shown once per setting.
+            match crate::platform::set_capture_protection(frame, !self.allow_screenshots) {
+                Ok(()) => {
+                    self.capture_applied = Some(self.allow_screenshots);
+                    self.capture_error_shown = false;
+                }
+                Err(e) if !self.capture_error_shown => {
+                    self.status = Some(format!("Could not change screen capture protection: {e}"));
+                    self.capture_error_shown = true;
+                }
+                Err(_) => {}
+            }
         }
         self.handle_drops(ctx);
         self.handle_shortcuts(ctx);

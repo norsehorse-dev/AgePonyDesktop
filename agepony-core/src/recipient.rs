@@ -1,8 +1,9 @@
 //! Parsing age recipient strings.
 //!
-//! Classical `age1…` and SSH recipients are handled by the `age` crate.
-//! Post-quantum `age1pq1…` recipients are AgePony's own implementation; see
-//! [`crate::pq`].
+//! Classical `age1…`, SSH, and the age 1.3 tag recipients (`age1tag1…`,
+//! `age1tagpq1…`) are handled by the `age` crate. Post-quantum `age1pq1…`
+//! recipients are AgePony's own implementation (see [`crate::pq`]), and so are
+//! `age1yubikey1…` piv-p256 recipients (see [`crate::piv`]).
 
 use crate::error::{CoreError, Result};
 
@@ -20,13 +21,40 @@ pub enum Kind {
     PostQuantum,
     /// `ssh-ed25519 …` or `ssh-rsa …`. Not quantum-safe.
     Ssh,
+    /// `age1tag1…` — P-256 tag recipient, used by hardware keys (phone secure
+    /// hardware, age-plugin-tpm, newer age-plugin-yubikey). Not quantum-safe.
+    Tag,
+    /// `age1tagpq1…` — ML-KEM-768 + P-256 tag recipient. Quantum-safe.
+    TagPq,
+    /// `age1yubikey1…` — piv-p256, a key in a YubiKey PIV slot. Not quantum-safe.
+    YubiKey,
 }
 
 impl Kind {
     /// Whether a file encrypted only to recipients of this kind is quantum-safe.
     #[must_use]
     pub fn is_post_quantum(self) -> bool {
-        matches!(self, Kind::PostQuantum)
+        matches!(self, Kind::PostQuantum | Kind::TagPq)
+    }
+
+    /// Whether only a hardware key can decrypt for this recipient. Tag
+    /// recipients usually are, but nothing in the string proves it.
+    #[must_use]
+    pub fn is_hardware(self) -> bool {
+        matches!(self, Kind::Tag | Kind::TagPq | Kind::YubiKey)
+    }
+
+    /// The type in words, for picker rows and labels.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::X25519 => "X25519",
+            Kind::PostQuantum => "Post-quantum",
+            Kind::Ssh => "SSH",
+            Kind::Tag => "Hardware (P-256)",
+            Kind::TagPq => "Hardware, post-quantum",
+            Kind::YubiKey => "YubiKey (PIV)",
+        }
     }
 }
 
@@ -54,8 +82,8 @@ impl std::fmt::Debug for Parsed {
 /// # Errors
 ///
 /// Returns [`CoreError::InvalidRecipient`] if the string is not a recipient
-/// this build understands. Note that `age1pq1…` currently lands in
-/// [`CoreError::NotImplemented`] until Phase 4 lands [`crate::pq`].
+/// this build understands, or [`CoreError::WeakRsaRecipient`] for an `ssh-rsa`
+/// key under 2048 bits (the limit age itself applies).
 pub fn parse(s: &str) -> Result<Parsed> {
     let s = s.trim();
 
@@ -75,6 +103,38 @@ pub fn parse(s: &str) -> Result<Parsed> {
         });
     }
 
+    // The longer prefixes go first: every one of these also starts with "age1".
+    if lower.starts_with("age1tagpq1") {
+        let r: age::tagpq::Recipient = lower
+            .parse()
+            .map_err(|_| CoreError::InvalidRecipient(s.to_owned()))?;
+        return Ok(Parsed {
+            recipient: Box::new(r),
+            kind: Kind::TagPq,
+            encoded: s.to_owned(),
+        });
+    }
+
+    if lower.starts_with("age1tag1") {
+        let r: age::tag::Recipient = lower
+            .parse()
+            .map_err(|_| CoreError::InvalidRecipient(s.to_owned()))?;
+        return Ok(Parsed {
+            recipient: Box::new(r),
+            kind: Kind::Tag,
+            encoded: s.to_owned(),
+        });
+    }
+
+    if lower.starts_with(crate::piv::RECIPIENT_PREFIX) {
+        let r = crate::piv::Recipient::from_bech32(s)?;
+        return Ok(Parsed {
+            recipient: Box::new(r),
+            kind: Kind::YubiKey,
+            encoded: s.to_owned(),
+        });
+    }
+
     if lower.starts_with("age1") {
         let r: age::x25519::Recipient = s
             .parse()
@@ -88,9 +148,10 @@ pub fn parse(s: &str) -> Result<Parsed> {
 
     // SSH recipients are not bech32 and are genuinely case-sensitive.
     if s.starts_with("ssh-") {
-        let r: age::ssh::Recipient = s
-            .parse()
-            .map_err(|_| CoreError::InvalidRecipient(s.to_owned()))?;
+        let r: age::ssh::Recipient = s.parse().map_err(|e| match e {
+            age::ssh::ParseRecipientKeyError::RsaModulusTooSmall => CoreError::WeakRsaRecipient,
+            _ => CoreError::InvalidRecipient(s.to_owned()),
+        })?;
         return Ok(Parsed {
             recipient: Box::new(r),
             kind: Kind::Ssh,
@@ -160,6 +221,68 @@ mod tests {
             .to_string();
         let parsed = parse(&recipient.to_uppercase()).expect("uppercase pq recipient");
         assert_eq!(parsed.kind, Kind::PostQuantum);
+    }
+
+    /// Recipient strings from the reference implementation's own key types,
+    /// produced here by generating keys rather than pasted, so the test does
+    /// not depend on a fixture's provenance.
+    fn tag_recipient() -> String {
+        use p256::elliptic_curve::sec1::ToEncodedPoint;
+        let sk = p256::SecretKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let point = sk.public_key().to_encoded_point(true);
+        crate::pq::bech32::encode("age1tag", point.as_bytes()).unwrap()
+    }
+
+    #[test]
+    fn tag_recipients_parse_and_are_hardware() {
+        let r = tag_recipient();
+        let p = parse(&r).expect("age1tag1");
+        assert_eq!(p.kind, Kind::Tag);
+        assert!(p.kind.is_hardware());
+        assert!(!p.kind.is_post_quantum());
+        // Uppercase, as a QR code carries it.
+        assert_eq!(parse(&r.to_uppercase()).expect("upper").kind, Kind::Tag);
+    }
+
+    #[test]
+    fn a_tag_recipient_is_not_mistaken_for_x25519() {
+        // Before 3.0.0 every age1… string went to the X25519 parser and this
+        // was rejected as invalid.
+        let r = tag_recipient();
+        assert!(!matches!(parse(&r), Err(CoreError::InvalidRecipient(_))));
+    }
+
+    #[test]
+    fn yubikey_recipients_parse() {
+        let id = crate::piv::TestIdentity::generate();
+        let s = id.recipient().to_bech32().unwrap();
+        assert_eq!(parse(&s).expect("age1yubikey1").kind, Kind::YubiKey);
+    }
+
+    #[test]
+    fn tagpq_counts_as_post_quantum_for_the_mix_rule() {
+        assert!(Kind::TagPq.is_post_quantum());
+        assert!(Kind::TagPq.is_hardware());
+        // Classical tag + X25519 is fine (no labels either side).
+        let x = age::x25519::Identity::generate().to_public().to_string();
+        assert!(parse_all([tag_recipient(), x.clone()]).is_ok());
+        // PQ + classical is refused up front.
+        let pq = crate::pq::Identity::generate()
+            .unwrap()
+            .to_public()
+            .unwrap()
+            .to_string();
+        assert!(matches!(
+            parse_all([pq, x]),
+            Err(CoreError::MixedPostQuantum)
+        ));
+    }
+
+    #[test]
+    fn small_rsa_recipients_are_refused_with_a_clear_error() {
+        // A 1024-bit ssh-rsa public key (generated for this test, never used).
+        let weak = include_str!("../tests/fixtures/rsa1024.pub");
+        assert!(matches!(parse(weak), Err(CoreError::WeakRsaRecipient)));
     }
 
     #[test]
