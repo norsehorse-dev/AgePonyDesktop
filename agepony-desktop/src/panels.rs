@@ -2,6 +2,8 @@
 
 pub mod files;
 pub mod identities;
+pub mod lock;
+pub mod notes;
 pub mod recipients;
 pub mod settings;
 pub mod sign;

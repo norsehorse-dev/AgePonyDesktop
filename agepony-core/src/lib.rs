@@ -16,6 +16,8 @@
 //! - [`encrypt`] / [`decrypt`] — streaming file operations with progress
 //! - [`pq`] — the standardised `mlkem768x25519` recipient (Phase 4)
 //! - [`piv`] — the `piv-p256` (`age1yubikey1…`) recipient
+//! - [`lock`] — the app lock and duress PIN
+//! - [`notes`] — notes, titles sealed under the lock
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -39,7 +41,9 @@ pub mod decrypt;
 pub mod encrypt;
 pub mod error;
 pub mod identity;
+pub mod lock;
 pub mod migrate;
+pub mod notes;
 pub mod passphrase;
 pub mod piv;
 pub mod porting;

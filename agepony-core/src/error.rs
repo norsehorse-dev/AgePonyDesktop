@@ -113,6 +113,14 @@ pub enum CoreError {
         available_mib: u64,
     },
 
+    /// The app lock refused something; the message is for the user.
+    #[error("{0}")]
+    Lock(String),
+
+    /// A note could not be opened or saved; the message is for the user.
+    #[error("{0}")]
+    Note(String),
+
     /// A signed-encrypt or verify step failed in a way that is not a bad
     /// signature (the plaintext changed between passes, a malformed bundle).
     #[error("{0}")]

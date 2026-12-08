@@ -49,6 +49,24 @@ pub fn run_gui() -> eframe::Result {
 
     agepony_core::passphrase::set_memory_probe(platform::memory_for_scrypt);
 
+    // One copy at a time: two would each keep their own lock state, attempt
+    // counter and notes index and write over each other's.
+    let _instance = match hold_instance_lock() {
+        Ok(file) => file,
+        Err(InstanceError::Running) => {
+            rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Info)
+                .set_title("AgePony")
+                .set_description("AgePony is already open.")
+                .set_buttons(rfd::MessageButtons::Ok)
+                .show();
+            return Ok(());
+        }
+        // A settings folder that can't hold the lock file will fail later
+        // with a clearer message; don't refuse to start over it.
+        Err(InstanceError::Io) => None,
+    };
+
     eframe::run_native(
         "AgePony",
         options,
@@ -57,6 +75,33 @@ pub fn run_gui() -> eframe::Result {
             Ok(Box::new(app::App::new(cc)))
         }),
     )
+}
+
+enum InstanceError {
+    Running,
+    Io,
+}
+
+/// Take the instance lock in the settings folder. The OS releases it when
+/// the process ends, however it ends, so a crash never leaves it stuck.
+fn hold_instance_lock() -> Result<Option<std::fs::File>, InstanceError> {
+    let dir = app::config_dir();
+    std::fs::create_dir_all(&dir).map_err(|_| InstanceError::Io)?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join(app::INSTANCE_LOCK))
+        .map_err(|_| InstanceError::Io)?;
+    // Stable since 1.89. The declared MSRV (1.85) is already below what
+    // egui 0.35 needs (1.92); raising it is tracked in the 3.0.0 plan.
+    #[allow(clippy::incompatible_msrv)]
+    let locked = file.try_lock();
+    match locked {
+        Ok(()) => Ok(Some(file)),
+        Err(std::fs::TryLockError::WouldBlock) => Err(InstanceError::Running),
+        Err(std::fs::TryLockError::Error(_)) => Err(InstanceError::Io),
+    }
 }
 
 /// Arguments, minus the program name.

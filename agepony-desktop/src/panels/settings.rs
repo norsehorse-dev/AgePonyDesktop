@@ -40,6 +40,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.weak("Auto follows the system. The choice is remembered.");
     });
 
+    // ---- app lock --------------------------------------------------------
+    app_lock_section(app, ui);
+
     // ---- privacy ---------------------------------------------------------
     theme::card(ui, |ui| {
         theme::section(ui, "Screenshots");
@@ -420,8 +423,7 @@ fn migration_section(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// The panic wipe: one deliberate, confirmed action that deletes everything the
-/// stores hold. Desktop has no app-lock to hang a decoy password on (see
-/// PARITY_PLAN F5), so this is an explicit action, not a decoy.
+/// stores hold. The duress PIN (App lock) ends in the same wipe, silently.
 fn panic_wipe_section(app: &mut App, ui: &mut egui::Ui) {
     const CONFIRM: &str = "DELETE";
     theme::card(ui, |ui| {
@@ -429,8 +431,8 @@ fn panic_wipe_section(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(theme::space::SM);
         ui.colored_label(
             theme::danger_ink(ui),
-            "Delete every identity, signing key, recipient, and trusted signer, and their key \
-             files on disk. This cannot be undone.",
+            "Delete every identity, signing key, recipient, trusted signer and note, their \
+             files on disk, and the app lock. This cannot be undone.",
         );
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
@@ -450,19 +452,7 @@ fn panic_wipe_section(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn run_panic_wipe(app: &mut App) {
-    let mut trouble = None;
-    if let Err(e) = app.store.wipe() {
-        trouble = Some(e.to_string());
-    }
-    if let Err(e) = app.signing_store.wipe() {
-        trouble = Some(e.to_string());
-    }
-    app.signers.clear();
-    app.save_signers();
-    app.book.entries.clear();
-    app.save_book();
-
-    app.wipe_confirm.clear();
+    let trouble = app.wipe_everything();
     app.status = Some(match trouble {
         Some(why) => format!("Wipe finished with a problem: {why}"),
         None => "Everything has been wiped.".to_owned(),
@@ -602,6 +592,311 @@ fn family_row(ui: &mut egui::Ui, app_link: &PonyApp) {
         ui.weak(app_link.tagline);
     });
     ui.add_space(theme::space::SM);
+}
+
+/// Settings > App lock (3.0.0, P10): set, change or remove the PIN or
+/// password, the duress PIN, the idle timeout, and erase-after-failures.
+fn app_lock_section(app: &mut App, ui: &mut egui::Ui) {
+    use crate::app::LockForm;
+    use agepony_core::lock::{ERASE_AFTER, SecretKind};
+    theme::card(ui, |ui| {
+        theme::section(ui, "App lock");
+        ui.add_space(theme::space::SM);
+
+        let Some(kind) = app.lock.kind() else {
+            ui.weak(
+                "Lock AgePony behind a PIN or password. It locks at launch, after a few minutes \
+                 without use, and with Lock now. Note titles are sealed under it. It keeps \
+                 people at this computer out of the app; your identities keep their own \
+                 passphrases too.",
+            );
+            ui.add_space(theme::space::SM);
+            ui.scope(|ui| {
+                ui.set_max_width(240.0);
+                if let Some(i) = theme::segmented(
+                    ui,
+                    &["PIN", "Password"],
+                    usize::from(app.lock_ui.use_password),
+                ) {
+                    app.lock_ui.use_password = i == 1;
+                }
+            });
+            let kind = if app.lock_ui.use_password {
+                SecretKind::Password
+            } else {
+                SecretKind::Pin
+            };
+            new_pair(ui, &mut app.lock_ui, kind);
+            let ready = !app.lock_ui.new1.is_empty() && *app.lock_ui.new1 == *app.lock_ui.new2;
+            if theme::primary_button_enabled(ui, &format!("Set {}", kind.noun()), ready).clicked() {
+                let secret = zeroize::Zeroizing::new(app.lock_ui.new1.to_string());
+                // The notes key stays the same; it moves from notes/plain.key
+                // into lock.json, wrapped, and only then is the plain copy
+                // deleted. A failure in between leaves both, never neither.
+                let result = agepony_core::notes::Notes::plain_key(&app.config_dir)
+                    .and_then(|key| app.lock.set(kind, &secret, &key));
+                match result {
+                    Ok(()) => {
+                        let forgot = agepony_core::notes::Notes::forget_plain_key(&app.config_dir);
+                        app.status = Some(match forgot {
+                            Ok(()) => format!(
+                                "App lock set. AgePony now asks for your {} at launch.",
+                                kind.noun()
+                            ),
+                            Err(e) => format!(
+                                "App lock set, but notes/plain.key could not be deleted ({e}). \
+                                 Delete it by hand to keep note titles sealed."
+                            ),
+                        });
+                        app.lock_ui.clear();
+                        app.forget_text_history();
+                        app.mark_active();
+                    }
+                    Err(e) => app.status = Some(e.to_string()),
+                }
+            }
+            return;
+        };
+
+        let noun = kind.noun();
+        ui.horizontal(|ui| {
+            ui.label(format!("Locked with a {noun}."));
+            if theme::secondary_button(ui, "Lock now").clicked() {
+                app.lock_now();
+            }
+        });
+        ui.weak(format!("{}L locks it too.", crate::app::command_symbol()));
+        ui.add_space(theme::space::SM);
+
+        ui.horizontal(|ui| {
+            ui.label("Lock after");
+            let current = app.lock.idle_minutes();
+            let mut chosen = current;
+            egui::ComboBox::from_id_salt("idle-minutes")
+                .selected_text(format!("{current} min without use"))
+                .show_ui(ui, |ui| {
+                    for m in [1, 5, 15, 30, 60] {
+                        ui.selectable_value(&mut chosen, m, format!("{m} min"));
+                    }
+                });
+            if chosen != current {
+                if let Err(e) = app.lock.set_idle_minutes(chosen) {
+                    app.status = Some(e.to_string());
+                }
+            }
+        });
+        ui.weak("Time away from the window counts as time without use.");
+        ui.add_space(theme::space::SM);
+
+        let mut erase = app.lock.erase_after_failures();
+        if ui
+            .checkbox(
+                &mut erase,
+                format!("Erase everything after {ERASE_AFTER} wrong attempts"),
+            )
+            .changed()
+        {
+            if let Err(e) = app.lock.set_erase_after_failures(erase) {
+                app.status = Some(e.to_string());
+            }
+        }
+        ui.weak(
+            "After 5 wrong attempts every try waits: 30 seconds, doubling up to an hour, \
+             even across restarts.",
+        );
+        ui.add_space(theme::space::SM);
+
+        if app.lock.has_duress() {
+            ui.colored_label(
+                theme::PQ_BADGE,
+                format!("A duress {noun} is set. Entering it at the lock screen wipes everything."),
+            );
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            let mut open = |ui: &mut egui::Ui, label: &str, form: LockForm| {
+                if theme::secondary_button(ui, label).clicked() {
+                    app.lock_ui.clear();
+                    app.lock_ui.use_password = kind == SecretKind::Password;
+                    app.lock_ui.form = form;
+                }
+            };
+            open(ui, &format!("Change {noun}…"), LockForm::Change);
+            if app.lock.has_duress() {
+                open(
+                    ui,
+                    &format!("Remove the duress {noun}…"),
+                    LockForm::RemoveDuress,
+                );
+            } else {
+                open(ui, &format!("Set a duress {noun}…"), LockForm::SetDuress);
+            }
+            open(ui, "Remove the lock…", LockForm::Remove);
+        });
+
+        let form = app.lock_ui.form;
+        if form == LockForm::None {
+            return;
+        }
+        ui.add_space(theme::space::SM);
+        ui.separator();
+        match form {
+            LockForm::Change => {
+                ui.strong(format!("Change your {noun}"));
+                current_field(ui, &mut app.lock_ui, noun);
+                if !app.lock.has_duress() {
+                    ui.scope(|ui| {
+                        ui.set_max_width(240.0);
+                        if let Some(i) = theme::segmented(
+                            ui,
+                            &["PIN", "Password"],
+                            usize::from(app.lock_ui.use_password),
+                        ) {
+                            app.lock_ui.use_password = i == 1;
+                        }
+                    });
+                }
+                let new_kind = if app.lock_ui.use_password {
+                    SecretKind::Password
+                } else {
+                    SecretKind::Pin
+                };
+                new_pair(ui, &mut app.lock_ui, new_kind);
+            }
+            LockForm::SetDuress => {
+                ui.strong(format!("Set a duress {noun}"));
+                ui.weak(format!(
+                    "Enter a second {noun}, different from your real one. Entering it at the lock \
+                     screen wipes everything in AgePony silently and opens it as a fresh install. \
+                     Choose something you can recall under pressure but would not use by habit. \
+                     It can't be tested without wiping. Keys on a hardware key and backups kept \
+                     elsewhere are not touched, and on an SSD or a copy-on-write disk (APFS, \
+                     btrfs) deleted files may still be recoverable by someone with the disk; \
+                     identities with a passphrase stay protected by it."
+                ));
+                current_field(ui, &mut app.lock_ui, noun);
+                new_pair(ui, &mut app.lock_ui, kind);
+            }
+            LockForm::RemoveDuress => {
+                ui.strong(format!("Remove the duress {noun}"));
+                current_field(ui, &mut app.lock_ui, noun);
+            }
+            LockForm::Remove => {
+                ui.strong("Remove the lock?");
+                ui.weak(format!(
+                    "AgePony will no longer ask for it, and your duress {noun} is removed too. \
+                     Note titles go back to being stored readable."
+                ));
+                current_field(ui, &mut app.lock_ui, noun);
+            }
+            LockForm::None => {}
+        }
+
+        ui.horizontal(|ui| {
+            let needs_pair = matches!(form, LockForm::Change | LockForm::SetDuress);
+            let ready = !app.lock_ui.current.is_empty()
+                && (!needs_pair
+                    || (!app.lock_ui.new1.is_empty() && *app.lock_ui.new1 == *app.lock_ui.new2));
+            if theme::primary_button_enabled(ui, "Confirm", ready).clicked() {
+                apply_form(app, form, kind);
+            }
+            if theme::secondary_button(ui, "Cancel").clicked() {
+                app.lock_ui.clear();
+            }
+        });
+    });
+}
+
+fn current_field(ui: &mut egui::Ui, form: &mut crate::app::LockUi, noun: &str) {
+    ui.add(
+        egui::TextEdit::singleline(&mut *form.current)
+            .password(true)
+            .hint_text(format!("Current {noun}"))
+            .desired_width(240.0),
+    );
+}
+
+fn new_pair(
+    ui: &mut egui::Ui,
+    form: &mut crate::app::LockUi,
+    kind: agepony_core::lock::SecretKind,
+) {
+    use agepony_core::lock::{MAX_PIN, MIN_PASSWORD, MIN_PIN, SecretKind};
+    let hint = match kind {
+        SecretKind::Pin => format!("New PIN, {MIN_PIN} to {MAX_PIN} digits"),
+        SecretKind::Password => format!("New password, at least {MIN_PASSWORD} characters"),
+    };
+    ui.add(
+        egui::TextEdit::singleline(&mut *form.new1)
+            .password(true)
+            .hint_text(hint)
+            .desired_width(280.0),
+    );
+    ui.add(
+        egui::TextEdit::singleline(&mut *form.new2)
+            .password(true)
+            .hint_text("Again")
+            .desired_width(280.0),
+    );
+    if !form.new2.is_empty() && *form.new1 != *form.new2 {
+        ui.colored_label(theme::danger_ink(ui), "They don't match.");
+    } else if !form.new1.is_empty() {
+        if let Err(e) = kind.validate(&form.new1) {
+            ui.colored_label(theme::danger_ink(ui), e.to_string());
+        }
+    }
+}
+
+fn apply_form(app: &mut App, form: crate::app::LockForm, kind: agepony_core::lock::SecretKind) {
+    use crate::app::LockForm;
+    use agepony_core::lock::SecretKind;
+    use agepony_core::notes::Notes;
+    let now = agepony_core::clock::now_unix();
+    let current = zeroize::Zeroizing::new(app.lock_ui.current.to_string());
+    let new = zeroize::Zeroizing::new(app.lock_ui.new1.to_string());
+    let result: agepony_core::Result<String> = match form {
+        LockForm::Change => {
+            let new_kind = if app.lock_ui.use_password {
+                SecretKind::Password
+            } else {
+                SecretKind::Pin
+            };
+            app.lock
+                .change(&current, new_kind, &new, now)
+                .map(|()| format!("Your {} is changed.", new_kind.noun()))
+        }
+        LockForm::SetDuress => app
+            .lock
+            .set_duress(&current, &new, now)
+            .map(|()| format!("Duress {} set.", kind.noun())),
+        LockForm::RemoveDuress => app
+            .lock
+            .remove_duress(&current, now)
+            .map(|()| format!("Duress {} removed.", kind.noun())),
+        LockForm::Remove => {
+            // The notes key is written back to notes/plain.key before
+            // lock.json goes, so it is never in neither place.
+            let config_dir = app.config_dir.clone();
+            app.lock
+                .begin_remove(&current, now)
+                .and_then(|key| Notes::store_plain_key(&config_dir, &key))
+                .and_then(|()| app.lock.finish_remove())
+                .map(|()| "App lock removed.".to_owned())
+        }
+        LockForm::None => return,
+    };
+    // Wrong or right, the typed secrets are done with.
+    app.forget_text_history();
+    match result {
+        Ok(msg) => {
+            app.status = Some(msg);
+            app.lock_ui.clear();
+        }
+        Err(e) => {
+            app.status = Some(e.to_string());
+            app.lock_ui.current = zeroize::Zeroizing::default();
+        }
+    }
 }
 
 #[cfg(test)]

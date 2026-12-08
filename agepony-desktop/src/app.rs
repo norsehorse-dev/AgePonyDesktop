@@ -30,18 +30,27 @@ pub enum Tab {
     /// Recipients destination.
     #[serde(alias = "Recipients")]
     Identities,
+    /// Notes, each body under its own passphrase (3.0.0).
+    Notes,
     /// Appearance, storage, and what this build is.
     Settings,
 }
 
 impl Tab {
-    pub(crate) const ALL: [Tab; 4] = [Tab::Age, Tab::Sshsig, Tab::Identities, Tab::Settings];
+    pub(crate) const ALL: [Tab; 5] = [
+        Tab::Age,
+        Tab::Sshsig,
+        Tab::Identities,
+        Tab::Notes,
+        Tab::Settings,
+    ];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Tab::Age => "AGE",
             Tab::Sshsig => "SSHSIG",
             Tab::Identities => "Identities",
+            Tab::Notes => "Notes",
             Tab::Settings => "Settings",
         }
     }
@@ -52,6 +61,7 @@ impl Tab {
             Tab::Age => crate::theme::icon::FILES,
             Tab::Sshsig => crate::theme::icon::CIRCLE_CHECK,
             Tab::Identities => crate::theme::icon::KEY_ROUND,
+            Tab::Notes => crate::theme::icon::PENCIL,
             Tab::Settings => crate::theme::icon::SETTINGS,
         }
     }
@@ -308,13 +318,14 @@ pub struct TextState {
 impl TextState {
     /// Drop any secrets held in the screen's buffers.
     pub fn clear_secrets(&mut self) {
-        self.input.clear();
+        use zeroize::Zeroize;
+        self.input.zeroize();
         self.output = TextOutput::Empty;
         self.signature = None;
-        self.passphrase.clear();
-        self.sign_passphrase.clear();
-        self.identity_passphrase.clear();
-        self.open_passphrase.clear();
+        self.passphrase.zeroize();
+        self.sign_passphrase.zeroize();
+        self.identity_passphrase.zeroize();
+        self.open_passphrase.zeroize();
     }
 }
 
@@ -482,6 +493,102 @@ pub struct RecipientsUi {
     pub form_open: bool,
 }
 
+/// What the Notes screen is showing.
+#[derive(Default)]
+pub enum NoteView {
+    /// The list.
+    #[default]
+    List,
+    /// The new-note form.
+    New,
+    /// One note, asking for its passphrase.
+    Locked(String),
+    /// One note, open: id, title, body (zeroized), and the passphrase it
+    /// opened with, reused to save unless a new one is typed.
+    Open {
+        /// Note id.
+        id: String,
+        /// Title being edited.
+        title: String,
+        /// Body being edited.
+        body: zeroize::Zeroizing<String>,
+        /// The passphrase it opened with.
+        passphrase: zeroize::Zeroizing<String>,
+    },
+}
+
+/// Everything the Notes screen remembers between frames. Holds plaintext
+/// only while a note is open; cleared on lock and on leaving the tab.
+#[derive(Default)]
+pub struct NotesUi {
+    /// What is showing.
+    pub view: NoteView,
+    /// Search box.
+    pub search: String,
+    /// New-note title.
+    pub new_title: String,
+    /// New-note body.
+    pub new_body: zeroize::Zeroizing<String>,
+    /// Passphrase typed (new note, unlocking one, or a new one when saving).
+    pub passphrase: zeroize::Zeroizing<String>,
+    /// Confirmation of a new passphrase.
+    pub passphrase2: zeroize::Zeroizing<String>,
+    /// Show Recently deleted.
+    pub show_trash: bool,
+}
+
+impl NotesUi {
+    /// Drop every plaintext and passphrase the screen holds.
+    pub fn clear_secrets(&mut self) {
+        self.view = NoteView::List;
+        self.new_title.clear();
+        self.new_body = zeroize::Zeroizing::default();
+        self.passphrase = zeroize::Zeroizing::default();
+        self.passphrase2 = zeroize::Zeroizing::default();
+    }
+}
+
+/// The App lock section's form fields.
+#[derive(Default)]
+pub struct LockUi {
+    /// PIN (false) or password (true) for a new secret.
+    pub use_password: bool,
+    /// New secret.
+    pub new1: zeroize::Zeroizing<String>,
+    /// New secret again.
+    pub new2: zeroize::Zeroizing<String>,
+    /// The current secret, for changes.
+    pub current: zeroize::Zeroizing<String>,
+    /// Which change form is open.
+    pub form: LockForm,
+}
+
+/// The open App lock form.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum LockForm {
+    /// None open.
+    #[default]
+    None,
+    /// Change the PIN/password.
+    Change,
+    /// Remove the lock.
+    Remove,
+    /// Set a duress PIN.
+    SetDuress,
+    /// Remove the duress PIN.
+    RemoveDuress,
+}
+
+impl LockUi {
+    /// Clear every field.
+    pub fn clear(&mut self) {
+        *self = Self {
+            use_password: self.use_password,
+            ..Self::default()
+        };
+    }
+}
+
 /// The handful of UI choices worth remembering between launches.
 ///
 /// Deliberately small. Window geometry is eframe's job (`persist_window`), and
@@ -589,6 +696,34 @@ pub struct App {
     /// Names typed into "trust this signer" boxes under decrypt verdicts,
     /// keyed by which verdict they belong to.
     pub verdict_names: std::collections::HashMap<String, String>,
+    /// The app lock (3.0.0).
+    pub lock: agepony_core::lock::AppLock,
+    /// Whether the lock screen is up. Nothing behind it is drawn.
+    pub locked: bool,
+    /// Why the lock cannot be used at all (a damaged lock.json), if so.
+    pub lock_broken: Option<String>,
+    /// The lock screen's input.
+    pub lock_input: zeroize::Zeroizing<String>,
+    /// The lock screen's message (wrong, wait).
+    pub lock_message: Option<String>,
+    /// The App lock section's form.
+    pub lock_ui: LockUi,
+    /// Last input, for the idle lock (monotonic).
+    last_activity: std::time::Instant,
+    /// Last input as Unix time. The monotonic clock stops while a Mac sleeps,
+    /// so the idle lock goes by whichever of the two has moved further.
+    last_activity_wall: i64,
+    /// Drop egui's per-field state (it holds an undo history of everything
+    /// typed, password fields included) at the start of the next frame.
+    forget_text: bool,
+    /// Drop all of egui's remembered widget state (after a wipe).
+    forget_ui: bool,
+    /// The notes, open once unlocked (or at launch when there is no lock).
+    pub notes: Option<agepony_core::notes::Notes>,
+    /// Why the notes could not be opened, if so.
+    pub notes_error: Option<String>,
+    /// The Notes screen.
+    pub notes_ui: NotesUi,
     /// The capture setting last pushed to the OS window, so it is re-applied
     /// only when it changes.
     capture_applied: Option<bool>,
@@ -616,7 +751,12 @@ impl App {
         let signing_store = agepony_core::signing::store::SigningStore::open(&config_dir)
             .unwrap_or_else(|e| {
                 status = Some(format!("Could not open the signing-key store: {e}"));
-                agepony_core::signing::store::SigningStore::open(std::path::Path::new("."))
+                agepony_core::signing::store::SigningStore::open(&recovery_dir(&config_dir))
+                    .or_else(|_| {
+                        agepony_core::signing::store::SigningStore::open(&fresh_recovery_dir(
+                            &config_dir,
+                        ))
+                    })
                     .unwrap_or_else(|_| unreachable!())
             });
         let signers =
@@ -631,9 +771,9 @@ impl App {
             // must not silently overwrite whatever is there. Opening a store
             // rooted at a scratch path keeps the app usable and leaves the real
             // index alone for the user to look at.
-            Store::open(&config_dir.join("recovery")).unwrap_or_else(|_| {
-                Store::open(std::path::Path::new(".")).unwrap_or_else(|_| unreachable!())
-            })
+            Store::open(&recovery_dir(&config_dir))
+                .or_else(|_| Store::open(&fresh_recovery_dir(&config_dir)))
+                .unwrap_or_else(|_| unreachable!())
         });
 
         // Bring the book into line with the store before the first frame. This
@@ -660,6 +800,28 @@ impl App {
             }
             Err(e) => status = Some(format!("Could not reconcile the recipient book: {e}")),
         }
+
+        let (lock, lock_broken) = match agepony_core::lock::AppLock::open(&config_dir) {
+            Ok(l) => (l, None),
+            // A lock file that cannot be read keeps the app locked: never
+            // fall open.
+            Err(e) => (
+                agepony_core::lock::AppLock::open(&config_dir.join("no-such-dir"))
+                    .unwrap_or_else(|_| unreachable!()),
+                Some(e.to_string()),
+            ),
+        };
+        let locked = lock.is_set() || lock_broken.is_some();
+        let (notes, notes_error) = if locked {
+            (None, None)
+        } else {
+            match agepony_core::notes::Notes::plain_key(&config_dir)
+                .and_then(|k| agepony_core::notes::Notes::open(&config_dir, k))
+            {
+                Ok(n) => (Some(n), None),
+                Err(e) => (None, Some(e.to_string())),
+            }
+        };
 
         Self {
             tab: prefs.tab,
@@ -693,6 +855,19 @@ impl App {
             theme_applied: false,
             allow_screenshots: prefs.allow_screenshots,
             verdict_names: std::collections::HashMap::new(),
+            lock,
+            locked,
+            lock_broken,
+            lock_input: zeroize::Zeroizing::default(),
+            lock_message: None,
+            lock_ui: LockUi::default(),
+            last_activity: std::time::Instant::now(),
+            last_activity_wall: agepony_core::clock::now_unix(),
+            forget_text: false,
+            forget_ui: false,
+            notes,
+            notes_error,
+            notes_ui: NotesUi::default(),
             capture_applied: None,
             capture_error_shown: false,
         }
@@ -722,6 +897,230 @@ impl App {
 }
 
 impl App {
+    /// Drop every secret the UI holds: typed passphrases, decrypted text, an
+    /// open note, and the notes key. Called on lock and before a wipe.
+    pub fn drop_secrets(&mut self) {
+        use zeroize::Zeroize;
+        self.text.clear_secrets();
+        self.files.passphrase.zeroize();
+        self.files.open_passphrase.zeroize();
+        self.files.identity_passphrase.zeroize();
+        self.files.sign_passphrase.zeroize();
+        self.sign.sign_passphrase.zeroize();
+        self.sign.sign_text.zeroize();
+        self.sign.sign_text_output.zeroize();
+        self.sign.verify_text.zeroize();
+        self.migrate.passphrase.zeroize();
+        self.identities.passphrase.zeroize();
+        self.identities.import_passphrase.zeroize();
+        self.identities.pending_port = None;
+        self.notes_ui.clear_secrets();
+        // Searches are typed titles; they go too.
+        self.notes_ui.search.zeroize();
+        self.lock_ui.clear();
+        self.lock_input = zeroize::Zeroizing::default();
+        self.wipe_confirm.zeroize();
+        self.notes = None;
+        self.forget_text_history();
+    }
+
+    /// Have egui forget every text field's state, its undo history included,
+    /// at the start of the next frame. The history keeps copies of what was
+    /// typed, password fields too, so it goes whenever secrets do.
+    pub fn forget_text_history(&mut self) {
+        self.forget_text = true;
+    }
+
+    /// Count this moment as use, for the idle lock.
+    pub fn mark_active(&mut self) {
+        self.last_activity = std::time::Instant::now();
+        self.last_activity_wall = agepony_core::clock::now_unix();
+    }
+
+    /// Seconds since the last use, by whichever clock moved further.
+    fn idle_secs(&self) -> u64 {
+        let mono = self.last_activity.elapsed().as_secs();
+        let wall = agepony_core::clock::now_unix().saturating_sub(self.last_activity_wall);
+        // A clock set backwards gives a negative wall figure: ignore it.
+        mono.max(u64::try_from(wall).unwrap_or(0))
+    }
+
+    /// Put the lock screen up (when a lock is set).
+    pub fn lock_now(&mut self) {
+        if self.lock.is_set() && !self.locked {
+            self.drop_secrets();
+            self.locked = true;
+            self.lock_message = None;
+        }
+    }
+
+    /// Open the notes with `key`, reporting trouble in the status line.
+    pub fn open_notes(&mut self, key: zeroize::Zeroizing<[u8; 32]>) {
+        match agepony_core::notes::Notes::open(&self.config_dir, key) {
+            Ok(n) => {
+                self.notes = Some(n);
+                self.notes_error = None;
+            }
+            Err(e) => {
+                self.notes = None;
+                self.notes_error = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Delete everything AgePony holds: identities, signing keys, recipients,
+    /// trusted signers, notes, the lock, and the remembered choices. The panic
+    /// wipe, the duress PIN and erase-after-failures all end here. Afterwards
+    /// the app looks like a fresh install.
+    ///
+    /// Returns a problem description if any part failed.
+    pub fn wipe_everything(&mut self) -> Option<String> {
+        self.drop_secrets();
+        let mut trouble = None;
+        // Each store first, so a store opened from a fallback still removes
+        // what its own index points at...
+        if let Err(e) = self.store.wipe() {
+            trouble = Some(e.to_string());
+        }
+        if let Err(e) = self.signing_store.wipe() {
+            trouble = Some(e.to_string());
+        }
+        // ...then everything in the settings folder, so nothing is left
+        // behind: no empty lists, no recovery copies, no notes, no lock.
+        if let Err(e) = sweep_config_dir(&self.config_dir) {
+            trouble = Some(e);
+        }
+        if let Err(e) = self.lock.wipe() {
+            trouble = Some(e.to_string());
+        }
+        // Fresh, empty stores in memory, as at a first launch. Nothing is
+        // written until something is added.
+        self.store = Store::open(&self.config_dir)
+            .or_else(|_| Store::open(&fresh_recovery_dir(&self.config_dir)))
+            .unwrap_or_else(|_| unreachable!());
+        self.signing_store = agepony_core::signing::store::SigningStore::open(&self.config_dir)
+            .or_else(|_| {
+                agepony_core::signing::store::SigningStore::open(&fresh_recovery_dir(
+                    &self.config_dir,
+                ))
+            })
+            .unwrap_or_else(|_| unreachable!());
+        self.signers = agepony_core::signing::signers::Signers::default();
+        self.book = Book::default();
+        self.lock_broken = None;
+        self.locked = false;
+        self.lock_message = None;
+
+        // Every remembered choice back to its default.
+        self.files = FilesState::default();
+        self.text = TextState::default();
+        self.identities = IdentitiesUi::default();
+        self.recipients = RecipientsUi::default();
+        self.sign = SignState::default();
+        self.migrate = MigrateState::default();
+        self.notes_ui = NotesUi::default();
+        self.lock_ui = LockUi::default();
+        self.verdict_names.clear();
+        self.tab = Tab::default();
+        self.age_mode = AgeMode::default();
+        self.age_tab = AgeTab::default();
+        self.id_family = IdFamily::default();
+        self.id_section = IdSection::default();
+        self.theme = ThemeChoice::default();
+        self.theme_applied = false;
+        self.allow_screenshots = false;
+        self.capture_applied = None;
+        self.status = None;
+        self.forget_ui = true;
+        self.mark_active();
+        match agepony_core::notes::Notes::plain_key(&self.config_dir) {
+            Ok(k) => self.open_notes(k),
+            Err(e) => {
+                self.notes = None;
+                self.notes_error = Some(e.to_string());
+            }
+        }
+        trouble
+    }
+
+    /// One attempt from the lock screen.
+    pub fn try_unlock(&mut self) {
+        let secret = std::mem::take(&mut self.lock_input);
+        let now = agepony_core::clock::now_unix();
+        let result = self.lock.attempt(&secret, now);
+        drop(secret);
+        // Right or wrong, nothing typed here stays in egui's history.
+        self.forget_text_history();
+        match result {
+            Ok(agepony_core::lock::Attempt::Unlocked(key)) => {
+                self.locked = false;
+                self.lock_message = None;
+                self.mark_active();
+                self.open_notes(key);
+            }
+            Ok(agepony_core::lock::Attempt::Duress) => {
+                // No message, no progress, nothing that says a wipe happened.
+                let _ = self.wipe_everything();
+            }
+            Ok(agepony_core::lock::Attempt::Wrong { erase: true, .. }) => {
+                let noun = self.lock.kind().map_or("PIN", |k| k.noun());
+                let _ = self.wipe_everything();
+                self.status = Some(format!(
+                    "The {noun} was entered wrong {} times, so everything in AgePony was erased.",
+                    agepony_core::lock::ERASE_AFTER
+                ));
+            }
+            Ok(agepony_core::lock::Attempt::Wrong { failures, .. }) => {
+                let noun = self.lock.kind().map_or("PIN", |k| k.noun());
+                let mut msg = format!("Wrong {noun}.");
+                let wait = self.lock.remaining_wait(now);
+                if wait > 0 {
+                    msg = format!(
+                        "Wrong {noun}. Too many wrong attempts. Try again in {}.",
+                        agepony_core::lock::describe_wait(wait)
+                    );
+                } else if self.lock.erase_after_failures() {
+                    let left = agepony_core::lock::ERASE_AFTER.saturating_sub(failures);
+                    msg = format!("Wrong {noun}. {left} more wrong attempts erase everything.");
+                }
+                self.lock_message = Some(msg);
+            }
+            Ok(agepony_core::lock::Attempt::Wait(secs)) => {
+                self.lock_message = Some(format!(
+                    "Too many wrong attempts. Try again in {}.",
+                    agepony_core::lock::describe_wait(secs)
+                ));
+            }
+            Err(e) => self.lock_message = Some(e.to_string()),
+        }
+    }
+
+    /// Lock after the idle timeout. Input of any kind counts as activity;
+    /// time away from the window does not, so leaving it unfocused for the
+    /// timeout locks it too. The check comes before this frame's input is
+    /// counted, so the first keypress or click after waking a sleeping
+    /// computer locks rather than resets the timer.
+    fn idle_lock(&mut self, ctx: &egui::Context) {
+        if !self.lock.is_set() || self.locked {
+            return;
+        }
+        let timeout = u64::from(self.lock.idle_minutes()) * 60;
+        let idle = self.idle_secs();
+        if idle >= timeout {
+            self.lock_now();
+            ctx.request_repaint();
+            return;
+        }
+        let active = ctx.input(|i| !i.events.is_empty() || i.pointer.is_moving());
+        if active {
+            self.mark_active();
+        }
+        // Wake up when the timeout would pass, even with no input, and at
+        // least every 15 seconds so a wake from sleep is noticed promptly.
+        let left = if active { timeout } else { timeout - idle };
+        ctx.request_repaint_after(std::time::Duration::from_secs(left.clamp(1, 15)));
+    }
+
     /// Route files dropped onto the window.
     ///
     /// Everything goes to Files, whichever screen is open, and each file is
@@ -778,6 +1177,10 @@ impl App {
 
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::O)) {
             self.choose_files();
+        }
+
+        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::L)) {
+            self.lock_now();
         }
 
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter)) && self.tab == Tab::Age
@@ -864,6 +1267,11 @@ impl App {
         {
             self.text.output = TextOutput::Empty;
         }
+        // Same for an open note.
+        if self.tab != Tab::Notes && !matches!(self.notes_ui.view, NoteView::List) {
+            self.notes_ui.clear_secrets();
+            self.forget_text_history();
+        }
     }
 
     /// A translucent overlay while files are held over the window.
@@ -914,6 +1322,17 @@ impl eframe::App for App {
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if std::mem::take(&mut self.forget_ui) {
+            ctx.data_mut(egui::util::IdTypeMap::clear);
+            self.forget_text = false;
+            if let Some(storage) = frame.storage_mut() {
+                self.save(storage);
+                storage.flush();
+            }
+        }
+        if std::mem::take(&mut self.forget_text) {
+            ctx.data_mut(egui::util::IdTypeMap::remove_by_type::<egui::text_edit::TextEditState>);
+        }
         if !self.theme_applied {
             self.theme.apply(ctx);
             self.theme_applied = true;
@@ -932,6 +1351,11 @@ impl eframe::App for App {
                 }
                 Err(_) => {}
             }
+        }
+        self.idle_lock(ctx);
+        if self.locked {
+            // Behind the lock nothing is routed: no drops, no shortcuts.
+            return;
         }
         self.handle_drops(ctx);
         self.handle_shortcuts(ctx);
@@ -982,6 +1406,10 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.locked {
+            egui::CentralPanel::default().show(ui, |ui| panels::lock::show(self, ui));
+            return;
+        }
         // 112, not 180. The rail carries an icon over a centred label now, so it
         // needs less width, and the content pane is the thing that wanted the
         // room. Matches PGPony Desktop's RAIL_WIDTH so the two apps sit at the
@@ -1161,6 +1589,7 @@ impl eframe::App for App {
                         }
                     }
                 }
+                Tab::Notes => panels::notes::show(self, ui),
                 Tab::Settings => panels::settings::show(self, ui),
             });
         });
@@ -1183,6 +1612,52 @@ pub fn command_symbol() -> &'static str {
     }
 }
 
+/// The file that keeps a second copy of AgePony from running. Lives in the
+/// settings folder and survives a wipe (a fresh install has one too).
+pub const INSTANCE_LOCK: &str = "instance.lock";
+
+/// Where a store goes when the real one can't be opened, so the app still
+/// runs without writing over the real index.
+fn recovery_dir(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join("recovery")
+}
+
+/// A recovery folder that does not exist yet (the usual one is unreadable
+/// too), so opening a store there always succeeds.
+fn fresh_recovery_dir(config_dir: &std::path::Path) -> PathBuf {
+    config_dir.join(format!(
+        "recovery-{}-{}",
+        agepony_core::clock::now_unix(),
+        std::process::id()
+    ))
+}
+
+/// Remove everything in the settings folder except the instance lock.
+fn sweep_config_dir(config_dir: &std::path::Path) -> Result<(), String> {
+    let entries = match std::fs::read_dir(config_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", config_dir.display())),
+    };
+    let mut trouble = Ok(());
+    for entry in entries.flatten() {
+        if entry.file_name() == INSTANCE_LOCK {
+            continue;
+        }
+        let path = entry.path();
+        let is_dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let r = if is_dir {
+            std::fs::remove_dir_all(&path)
+        } else {
+            std::fs::remove_file(&path)
+        };
+        if let Err(e) = r {
+            trouble = Err(format!("{}: {e}", path.display()));
+        }
+    }
+    trouble
+}
+
 /// The per-OS config directory for AgePony.
 #[must_use]
 pub fn config_dir() -> PathBuf {
@@ -1190,4 +1665,36 @@ pub fn config_dir() -> PathBuf {
         || PathBuf::from(".agepony"),
         |d| d.config_dir().to_path_buf(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wipe_sweep_leaves_only_the_instance_lock() {
+        let dir = std::env::temp_dir().join(format!("agepony-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("notes/trash")).unwrap();
+        std::fs::create_dir_all(dir.join("recovery")).unwrap();
+        for f in [
+            "identities.json",
+            "recipients.json",
+            "lock.json",
+            "notes/index.bin",
+            "notes/trash/n-001.age",
+            INSTANCE_LOCK,
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        sweep_config_dir(&dir).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(INSTANCE_LOCK)]);
+        // A folder that is not there is already clean.
+        sweep_config_dir(&dir.join("absent")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

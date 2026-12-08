@@ -215,6 +215,47 @@ pub fn save_identity_file(path: &Path, contents: &str) -> Result<()> {
     Ok(())
 }
 
+/// Write `bytes` to `path` readable by the owner only, through a sibling
+/// temp file and a rename, so a crash cannot leave half a file.
+///
+/// # Errors
+///
+/// [`CoreError::Io`] on any filesystem failure.
+pub fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write as _;
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir).map_err(io_at(dir))?;
+    // A temp name of its own (two writers never share one), created
+    // owner-only from the first byte rather than chmod-ed afterwards, and
+    // synced before the rename.
+    let mut nonce = [0_u8; 6];
+    getrandom::fill(&mut nonce)
+        .map_err(|e| CoreError::BareIo(std::io::Error::other(e.to_string())))?;
+    let suffix: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    let mut tmp_name = crate::encrypt::sibling_temp(path).into_os_string();
+    tmp_name.push(format!("-{suffix}"));
+    let tmp = std::path::PathBuf::from(tmp_name);
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let result = opts
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .map_err(io_at(&tmp))
+        .and_then(|()| fs::rename(&tmp, path).map_err(io_at(path)));
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
 /// Restrict a file to the owner. No-op on non-Unix.
 ///
 /// # Errors

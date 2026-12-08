@@ -52,6 +52,8 @@ p256 = { version = "0.13", features = ["ecdh"] }
 hmac = "0.13"
 # allowed_signers valid-after / valid-before are local time unless suffixed Z,
 # as ssh-keygen reads them, which needs the local zone (DST included).
+# The app lock's PIN/password verifier and notes key (Argon2id).
+argon2 = { version = "0.5", default-features = false, features = ["alloc", "zeroize"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 [dev-dependencies]
