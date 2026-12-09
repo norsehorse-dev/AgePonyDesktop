@@ -61,3 +61,10 @@ path = "fuzz_targets/book_json.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "named_bundle"
+path = "fuzz_targets/named_bundle.rs"
+test = false
+doc = false
+bench = false

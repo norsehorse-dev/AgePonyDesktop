@@ -125,6 +125,11 @@ pub enum CoreError {
     /// signature (the plaintext changed between passes, a malformed bundle).
     #[error("{0}")]
     SignedFile(String),
+
+    /// A file that hides its name could not be written, or its name wrapper
+    /// is damaged; the message is for the user.
+    #[error("{0}")]
+    HiddenName(String),
 }
 
 /// Convenience alias.

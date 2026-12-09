@@ -362,13 +362,6 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
                 app.sign.verify_result = None;
             }
 
-            theme::section(ui, "Namespace");
-            ui.add(
-                egui::TextEdit::singleline(&mut app.sign.verify_namespace)
-                    .hint_text("optional: an extra namespace to accept")
-                    .desired_width(280.0),
-            );
-
             ui.add_space(theme::space::SM);
             let enabled =
                 !app.sign.verify_text.is_empty() && !app.sign.verify_sig_text.trim().is_empty();
@@ -401,17 +394,6 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
                     ui.weak(f.display().to_string());
                 }
             });
-
-            theme::section(ui, "Namespace");
-            ui.add(
-                egui::TextEdit::singleline(&mut app.sign.verify_namespace)
-                    .hint_text("optional: an extra namespace to accept")
-                    .desired_width(280.0),
-            );
-            ui.weak(
-                "AgePony's own namespaces are always accepted. Add one here to verify a \
-                 signature made under a different ssh-keygen namespace.",
-            );
 
             ui.add_space(theme::space::SM);
             let enabled = app.sign.verify_file.is_some() && app.sign.verify_sig.is_some();
@@ -460,14 +442,9 @@ fn run_verify_text(app: &mut App) {
 }
 
 fn apply_verdict(app: &mut App, sig: &[u8], message: &[u8]) {
-    let extra = app.sign.verify_namespace.trim().to_owned();
-    let mut namespaces: Vec<&str> = Vec::new();
-    if !extra.is_empty() {
-        namespaces.push(extra.as_str());
-    }
-    namespaces.extend_from_slice(signing::ACCEPTED_NAMESPACES);
-
-    match signing::verify_detached_any(sig, message, &namespaces) {
+    // Any namespace verifies (there is no standard one for signing a file);
+    // the verdict says which one the signature carries.
+    match signing::verify_detached_any_namespace(sig, message) {
         Ok(verdict) => {
             let fingerprint = signing::fingerprint(&verdict.signer_wire).ok();
             let matched = app
@@ -527,6 +504,7 @@ fn apply_verdict(app: &mut App, sig: &[u8], message: &[u8]) {
                 trust,
                 key_type: verdict.key_type,
                 fingerprint,
+                namespace: verdict.namespace,
             });
             app.status = None;
         }
@@ -570,6 +548,9 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ui.weak(format!("Key type: {}", outcome.key_type));
+        if !outcome.namespace.is_empty() {
+            ui.weak(format!("Namespace: {}", outcome.namespace));
+        }
         if let Some(fp) = &outcome.fingerprint {
             ui.horizontal(|ui| {
                 ui.weak("Fingerprint:");

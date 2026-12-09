@@ -114,6 +114,28 @@ impl SignedFormat {
     }
 }
 
+/// What a decrypted file says its real name is ("Hide file name").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HiddenName {
+    /// The file hides no name: the outer name is the only one.
+    None,
+    /// The file carries a name that could not be read. The decrypt still
+    /// succeeded; say so, and keep the outer name.
+    Unreadable(String),
+    /// The name sealed inside the file, already made safe for disk
+    /// ([`crate::naming::safe_file_name`]).
+    Found(String),
+}
+
+/// Everything a decrypt learned besides the plaintext.
+#[derive(Debug, Clone)]
+pub struct Decrypted {
+    /// The signature the file carried, if any.
+    pub signature: SignatureCheck,
+    /// The name the file carried, if any.
+    pub name: HiddenName,
+}
+
 /// The most header bytes read before the `---` MAC line. A real header is a
 /// few kilobytes; a post-quantum stanza is about 1.6 KiB, so this still fits
 /// well over a hundred PQ recipients. Android caps at 1 MiB
@@ -276,7 +298,7 @@ fn open_payload<'r, R: Read + 'r>(
 
 /// Check the header signature stanza (if any) against the plaintext digests.
 fn check_stanza(
-    got: Option<Captured>,
+    got: Option<&Captured>,
     digests: &crate::signing::MessageDigests,
 ) -> Result<SignatureCheck> {
     use crate::signing::stanza::{self, Opening};
@@ -315,6 +337,41 @@ fn check_stanza(
     }
 }
 
+/// The name stanza in the captured header, if any.
+fn stanza_name(got: Option<&Captured>) -> HiddenName {
+    use crate::naming::{self, Opening};
+    let Some(c) = got else {
+        return HiddenName::None;
+    };
+    match naming::open_header(c.file_key.as_ref(), &c.stanzas) {
+        Opening::Absent => HiddenName::None,
+        Opening::Unreadable(why) => HiddenName::Unreadable(why),
+        Opening::Opened(name) => HiddenName::Found(naming::safe_file_name(&name, "file")),
+    }
+}
+
+/// Move a decrypted file to the name it carried inside, next to where it was
+/// written, without replacing anything. Returns where the file is now.
+///
+/// A name that cannot be used (the rename fails) is not an error: the file is
+/// decrypted and stays where it was, under the outer name.
+#[must_use]
+pub fn restore_name(written: &Path, name: &str) -> std::path::PathBuf {
+    let safe = crate::naming::safe_file_name(name, "file");
+    if written
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy() == safe)
+    {
+        return written.to_path_buf();
+    }
+    let dir = written.parent().unwrap_or_else(|| Path::new("."));
+    let target = crate::encrypt::unique_path(&dir.join(safe));
+    match fs::rename(written, &target) {
+        Ok(()) => target,
+        Err(_) => written.to_path_buf(),
+    }
+}
+
 /// Decrypt `input` to `output`, and check any signature it carries.
 ///
 /// Accepts both binary and ASCII-armored input; the armor reader detects which.
@@ -337,6 +394,28 @@ pub fn decrypt_file(
     with: With<'_>,
     on_progress: ProgressFn<'_>,
 ) -> Result<SignatureCheck> {
+    Ok(decrypt_file_named(input, output, with, on_progress)?.signature)
+}
+
+/// [`decrypt_file`], also reporting the name the file carried inside ("Hide
+/// file name"): a name stanza for a public-key file, a named bundle for a
+/// passphrase file (unwrapped, so `output` receives the original file), or the
+/// name recorded in a signed bundle.
+///
+/// The plaintext is still written to `output`. Moving it to the carried name
+/// is the caller's step ([`restore_name`]), so a name that cannot be used
+/// never turns a finished decrypt into a failure.
+///
+/// # Errors
+///
+/// As [`decrypt_file`], plus [`CoreError::HiddenName`] for a named bundle that
+/// identifies itself and is damaged after that.
+pub fn decrypt_file_named(
+    input: &Path,
+    output: &Path,
+    with: With<'_>,
+    on_progress: ProgressFn<'_>,
+) -> Result<Decrypted> {
     let total = fs::metadata(input).map_err(io_at(input))?.len();
     let source = File::open(input).map_err(io_at(input))?;
     let decryptor = open_capped(source)?;
@@ -349,10 +428,16 @@ pub fn decrypt_file(
     sink.sync_all().map_err(io_at(output))?;
     drop(sink);
 
-    let stanza_check = check_stanza(got.into_inner(), &digests)?;
-    if stanza_check.is_signed() {
+    let got = got.into_inner();
+    let name = stanza_name(got.as_ref());
+    let stanza_check = check_stanza(got.as_ref(), &digests)?;
+    if stanza_check.is_signed() || name != HiddenName::None {
+        // A header stanza of ours: the payload is the file itself.
         guard.commit()?;
-        return Ok(stanza_check);
+        return Ok(Decrypted {
+            signature: stanza_check,
+            name,
+        });
     }
 
     // No stanza. A signed passphrase file is a bundle: unwrap it into the
@@ -371,12 +456,48 @@ pub fn decrypt_file(
         if let Some(parsed) = parsed {
             drop(guard); // removes the intermediate bundle
             out_guard.commit()?;
-            return Ok(parsed.check());
+            let signature = parsed.check();
+            // The bundle records the file's name; it is the name to save
+            // under when the outer one was hidden.
+            let name = match &signature {
+                SignatureCheck::Checked {
+                    format: SignedFormat::BundleV1 { name } | SignedFormat::BundleV2 { name },
+                    ..
+                } => HiddenName::Found(crate::naming::safe_file_name(name, "file")),
+                _ => HiddenName::None,
+            };
+            return Ok(Decrypted { signature, name });
         }
         drop(out_guard);
     }
+
+    // An unsigned passphrase file that hides its name is a named bundle.
+    if crate::archive::named_bundle::sniff_file(&tmp_path) {
+        let (out_guard, mut out_sink) = TempOut::create_alongside(output, "named")?;
+        let tmp_file = File::open(&tmp_path).map_err(io_at(&tmp_path))?;
+        let found = crate::archive::named_bundle::parse_stream(
+            BufReader::with_capacity(CHUNK, tmp_file),
+            &mut out_sink,
+        )?;
+        out_sink.flush()?;
+        out_sink.sync_all().map_err(io_at(output))?;
+        drop(out_sink);
+        if let Some(found) = found {
+            drop(guard);
+            out_guard.commit()?;
+            return Ok(Decrypted {
+                signature: SignatureCheck::Unsigned,
+                name: HiddenName::Found(crate::naming::safe_file_name(&found, "file")),
+            });
+        }
+        drop(out_guard);
+    }
+
     guard.commit()?;
-    Ok(SignatureCheck::Unsigned)
+    Ok(Decrypted {
+        signature: SignatureCheck::Unsigned,
+        name: HiddenName::None,
+    })
 }
 
 /// Decrypt a small age file held in memory, returning the plaintext in a
@@ -443,13 +564,22 @@ pub fn decrypt_bytes_checked(
     Read::read_to_end(&mut reader, &mut out)?;
 
     let digests = crate::signing::MessageDigests::of(&out);
-    let check = check_stanza(got.into_inner(), &digests)?;
-    if check.is_signed() {
+    let got = got.into_inner();
+    let check = check_stanza(got.as_ref(), &digests)?;
+    if check.is_signed() || stanza_name(got.as_ref()) != HiddenName::None {
         return Ok((out, check));
     }
     if let Some(parsed) = crate::archive::signed_bundle::parse(&out) {
         let check = parsed.check();
         return Ok((zeroize::Zeroizing::new(parsed.payload), check));
+    }
+    // A passphrase file that hides its name, pasted as armored text: show the
+    // file, not its wrapper.
+    if let Some(parsed) = crate::archive::named_bundle::parse(&out)? {
+        return Ok((
+            zeroize::Zeroizing::new(parsed.payload),
+            SignatureCheck::Unsigned,
+        ));
     }
     Ok((out, SignatureCheck::Unsigned))
 }

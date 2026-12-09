@@ -132,6 +132,9 @@ pub struct QueuedFile {
     pub outcome: Option<Result<PathBuf, String>>,
     /// For a decrypted file: what its signature turned out to be.
     pub signature: Option<agepony_core::decrypt::SignatureCheck>,
+    /// Something to say about a file that did finish (its hidden name could
+    /// not be read).
+    pub note: Option<String>,
 }
 
 /// Where the decrypt panel gets its identity.
@@ -165,6 +168,11 @@ pub struct FilesState {
     pub armor: bool,
     /// Bundle several seal files into one `.tar.age` instead of one each.
     pub bundle: bool,
+    /// Hide file name: save the encrypted file under a name that gives
+    /// nothing away and keep the real one inside it. Remembered.
+    pub hide_name: bool,
+    /// The outer name to use while `hide_name` is on. Blank means random.
+    pub outer_name: String,
     /// Sign while sealing with this signing key (3.0.0).
     pub sign_key_id: Option<String>,
     /// Unlocks that signing key, if it is protected.
@@ -198,6 +206,7 @@ impl FilesState {
             if let Some(row) = self.queue.iter_mut().find(|q| q.path == done.input) {
                 row.outcome = Some(Ok(done.output.clone()));
                 row.signature.clone_from(&done.signature);
+                row.note.clone_from(&done.note);
             }
         }
         for (input, why) in &job.failed {
@@ -367,6 +376,8 @@ pub struct VerifyOutcome {
     pub key_type: String,
     /// The signer's fingerprint, when the signature was structurally valid.
     pub fingerprint: Option<String>,
+    /// The SSHSIG namespace the signature was made under.
+    pub namespace: String,
 }
 
 /// Everything the Sign screen remembers between frames.
@@ -401,9 +412,6 @@ pub struct SignState {
     pub verify_result: Option<VerifyOutcome>,
     /// The name typed to trust an unknown-but-valid signer.
     pub trust_name: String,
-    /// An extra namespace to accept when verifying, on top of AgePony's own
-    /// accepted set. Empty means accept only the built-ins (issue #3).
-    pub verify_namespace: String,
     /// Verify pasted text instead of files (issue #4).
     pub verify_text_mode: bool,
     /// The text whose signature is being verified in text mode.
@@ -598,6 +606,9 @@ impl LockUi {
 struct Prefs {
     tab: Tab,
     armor: bool,
+    /// Hide file name on the Files screen (3.0.0). Off by default.
+    #[serde(default)]
+    hide_name: bool,
     decrypt_source: DecryptSource,
     show_qr: bool,
     #[serde(default)]
@@ -831,6 +842,7 @@ impl App {
             id_section: IdSection::default(),
             files: FilesState {
                 armor: prefs.armor,
+                hide_name: prefs.hide_name,
                 source: prefs.decrypt_source,
                 ..FilesState::default()
             },
@@ -1313,6 +1325,7 @@ impl eframe::App for App {
             &Prefs {
                 tab: self.tab,
                 armor: self.files.armor,
+                hide_name: self.files.hide_name,
                 decrypt_source: self.files.source,
                 show_qr: self.identities.show_qr,
                 theme: self.theme,

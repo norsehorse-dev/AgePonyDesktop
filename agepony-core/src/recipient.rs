@@ -1,7 +1,8 @@
 //! Parsing age recipient strings.
 //!
-//! Classical `age1…`, SSH, and the age 1.3 tag recipients (`age1tag1…`,
-//! `age1tagpq1…`) are handled by the `age` crate. Post-quantum `age1pq1…`
+//! Classical `age1…` and SSH recipients are handled by the `age` crate. The
+//! tag recipients (`age1tag1…`, `age1tagpq1…`) are AgePony's own, so they are
+//! written as the age 1.4 stanzas (see [`crate::tagv2`]). Post-quantum `age1pq1…`
 //! recipients are AgePony's own implementation (see [`crate::pq`]), and so are
 //! `age1yubikey1…` piv-p256 recipients (see [`crate::piv`]).
 
@@ -104,24 +105,19 @@ pub fn parse(s: &str) -> Result<Parsed> {
     }
 
     // The longer prefixes go first: every one of these also starts with "age1".
-    if lower.starts_with("age1tagpq1") {
-        let r: age::tagpq::Recipient = lower
-            .parse()
+    if lower.starts_with("age1tagpq1") || lower.starts_with("age1tag1") {
+        // AgePony's own tag recipient, not the age crate's: the pinned crate
+        // writes the age 1.3 stanzas, and age 1.4 replaced them (tagv2.rs).
+        let r = crate::tagv2::Recipient::from_bech32(s)
             .map_err(|_| CoreError::InvalidRecipient(s.to_owned()))?;
+        let kind = if r.is_hybrid() {
+            Kind::TagPq
+        } else {
+            Kind::Tag
+        };
         return Ok(Parsed {
             recipient: Box::new(r),
-            kind: Kind::TagPq,
-            encoded: s.to_owned(),
-        });
-    }
-
-    if lower.starts_with("age1tag1") {
-        let r: age::tag::Recipient = lower
-            .parse()
-            .map_err(|_| CoreError::InvalidRecipient(s.to_owned()))?;
-        return Ok(Parsed {
-            recipient: Box::new(r),
-            kind: Kind::Tag,
+            kind,
             encoded: s.to_owned(),
         });
     }

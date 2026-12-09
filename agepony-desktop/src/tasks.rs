@@ -24,8 +24,11 @@
 
 use age::secrecy::SecretString;
 use agepony_core::archive::tar;
-use agepony_core::decrypt::{SignatureCheck, With, decrypt_file};
-use agepony_core::encrypt::{To, encrypt_bytes_to_file, encrypt_file, unique_path};
+use agepony_core::decrypt::{HiddenName, SignatureCheck, With, decrypt_file_named, restore_name};
+use agepony_core::encrypt::{
+    To, encrypt_bytes_to_file, encrypt_bytes_to_file_hiding, encrypt_file, encrypt_file_hiding,
+    unique_path,
+};
 use agepony_core::recipient::Parsed;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -60,6 +63,10 @@ impl SignKey {
     }
 }
 
+/// The name a multi-file archive has on the inside, and gets back on decrypt
+/// when its outer name was hidden.
+const BUNDLE_NAME: &str = "bundle.tar";
+
 /// What the worker is being asked to do.
 pub enum Job {
     /// Encrypt every file in `inputs`.
@@ -72,6 +79,11 @@ pub enum Job {
         armor: bool,
         /// Sign each file too.
         sign: Option<SignKey>,
+        /// Hide file name: `Some` when the switch is on, holding the outer
+        /// name the user typed (blank for a random one). Each output is
+        /// written under that name instead of `<input>.age`, and the real
+        /// name goes inside the encrypted file.
+        hide_name: Option<String>,
     },
     /// Bundle every file in `inputs` into one compact-USTAR archive and encrypt
     /// that to a single `.tar.age`, so a set of files travels as one file.
@@ -86,6 +98,9 @@ pub enum Job {
         output: PathBuf,
         /// Sign the bundle too.
         sign: Option<SignKey>,
+        /// Hide file name, as for [`Job::Encrypt`]: the archive's own name
+        /// (`bundle.tar`) goes inside and the outer name gives nothing away.
+        hide_name: Option<String>,
     },
     /// Decrypt every file in `inputs`.
     Decrypt {
@@ -135,8 +150,10 @@ enum Update {
     Progress(f32),
     /// Input that finished, and where its output landed. Both ends, because
     /// the queue keys rows by input and the reveal button wants the output.
-    /// A decrypt also carries what its signature turned out to be.
-    FileDone(PathBuf, PathBuf, Option<SignatureCheck>),
+    /// A decrypt also carries what its signature turned out to be, and a
+    /// note when there is something to say about a finished file that is not
+    /// a failure (its hidden name could not be read).
+    FileDone(PathBuf, PathBuf, Option<SignatureCheck>, Option<String>),
     FileFailed(PathBuf, String),
     Finished,
 }
@@ -149,6 +166,8 @@ pub struct Outcome {
     pub output: PathBuf,
     /// For a decrypt: the signature check.
     pub signature: Option<SignatureCheck>,
+    /// Something to tell the user about a file that did finish.
+    pub note: Option<String>,
 }
 
 /// A running (or finished) batch.
@@ -211,11 +230,12 @@ impl Running {
                     self.progress = overall(self.done.len() + self.failed.len(), f, self.total);
                     changed = true;
                 }
-                Ok(Update::FileDone(input, output, signature)) => {
+                Ok(Update::FileDone(input, output, signature, note)) => {
                     self.done.push(Outcome {
                         input,
                         output,
                         signature,
+                        note,
                     });
                     self.file_progress = 0.0;
                     self.progress = overall(self.done.len() + self.failed.len(), 0.0, self.total);
@@ -291,6 +311,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 lock,
                 armor,
                 sign,
+                hide_name,
             } => {
                 let key = match sign.as_ref().map(SignKey::load).transpose() {
                     Ok(k) => k,
@@ -305,15 +326,37 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                         return;
                     }
                 };
-                for input in &inputs {
+                for (index, input) in inputs.iter().enumerate() {
                     if worker_cancel.load(Ordering::Relaxed) {
                         break;
                     }
                     let _ = send(Update::Started(input.clone()));
 
-                    let mut output = input.clone().into_os_string();
-                    output.push(".age");
-                    let output = unique_path(Path::new(&output));
+                    let real_name = input
+                        .file_name()
+                        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+                    let output = match &hide_name {
+                        None => {
+                            let mut output = input.clone().into_os_string();
+                            output.push(".age");
+                            unique_path(Path::new(&output))
+                        }
+                        Some(custom) => {
+                            // A typed name is numbered in pick order when it
+                            // has to serve more than one file.
+                            let number = (inputs.len() > 1).then_some(index + 1);
+                            match agepony_core::naming::outer_name(Some(custom), number) {
+                                Ok(name) => {
+                                    let dir = input.parent().unwrap_or_else(|| Path::new("."));
+                                    unique_path(&dir.join(name))
+                                }
+                                Err(e) => {
+                                    let _ = send(Update::FileFailed(input.clone(), e.to_string()));
+                                    continue;
+                                }
+                            }
+                        }
+                    };
 
                     let to = match &lock {
                         Lock::Recipients(r) => To::Recipients(r),
@@ -322,31 +365,38 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
 
                     let mut on_progress = file_progress(&tx, &worker_cancel);
                     let result = match (&key, &lock) {
+                        (None, _) if hide_name.is_some() => encrypt_file_hiding(
+                            input,
+                            &output,
+                            to,
+                            armor,
+                            &real_name,
+                            &mut on_progress,
+                        ),
                         (None, _) => encrypt_file(input, &output, to, armor, &mut on_progress),
                         (Some(k), Lock::Recipients(r)) => {
                             let signer =
                                 |m: &[u8], ns: &str| agepony_core::signing::sign_detached(k, m, ns);
-                            agepony_core::signed::encrypt_file(
+                            agepony_core::signed::encrypt_file_named(
                                 input,
                                 &output,
                                 r,
                                 armor,
                                 &signer,
+                                hide_name.as_ref().map(|_| real_name.as_str()),
                                 &mut on_progress,
                             )
                         }
                         (Some(k), Lock::Passphrase(p)) => {
                             let signer =
                                 |m: &[u8], ns: &str| agepony_core::signing::sign_detached(k, m, ns);
-                            let name = input.file_name().map_or_else(
-                                || "file".to_owned(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
+                            // The signed bundle records the name already, so
+                            // hiding it only changes the outer name.
                             agepony_core::signed::encrypt_file_passphrase(
                                 input,
                                 &output,
                                 p.clone(),
-                                &name,
+                                &real_name,
                                 armor,
                                 &signer,
                                 &mut on_progress,
@@ -362,6 +412,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 armor,
                 output,
                 sign,
+                hide_name,
             } => {
                 let _ = send(Update::Started(output.clone()));
 
@@ -390,18 +441,38 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                         .map_err(|e| e.to_string())
                         .and_then(|tarball| {
                             let tarball = zeroize::Zeroizing::new(tarball);
-                            let out = unique_path(&output);
+                            let out = match &hide_name {
+                                None => unique_path(&output),
+                                Some(custom) => {
+                                    let name = agepony_core::naming::outer_name(Some(custom), None)
+                                        .map_err(|e| e.to_string())?;
+                                    let dir = output.parent().unwrap_or_else(|| Path::new("."));
+                                    unique_path(&dir.join(name))
+                                }
+                            };
+                            let hiding = hide_name.is_some();
                             if let Some(sign) = &sign {
-                                return sign_bundle(&tarball, &out, &lock, armor, sign);
+                                return sign_bundle(&tarball, &out, &lock, armor, sign, hiding);
                             }
                             let to = match &lock {
                                 Lock::Recipients(r) => To::Recipients(r),
                                 Lock::Passphrase(p) => To::Passphrase(p.clone()),
                             };
                             let mut on_progress = file_progress(&tx, &worker_cancel);
-                            encrypt_bytes_to_file(&tarball, &out, to, armor, &mut on_progress)
-                                .map(|()| out)
-                                .map_err(|e| e.to_string())
+                            if hiding {
+                                encrypt_bytes_to_file_hiding(
+                                    &tarball,
+                                    &out,
+                                    to,
+                                    armor,
+                                    BUNDLE_NAME,
+                                    &mut on_progress,
+                                )
+                            } else {
+                                encrypt_bytes_to_file(&tarball, &out, to, armor, &mut on_progress)
+                            }
+                            .map(|()| out)
+                            .map_err(|e| e.to_string())
                         })
                 };
 
@@ -409,7 +480,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 match result {
                     Ok(out) => {
                         for input in &inputs {
-                            let _ = send(Update::FileDone(input.clone(), out.clone(), None));
+                            let _ = send(Update::FileDone(input.clone(), out.clone(), None, None));
                         }
                     }
                     Err(why) => {
@@ -466,9 +537,28 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     };
 
                     let mut on_progress = file_progress(&tx, &worker_cancel);
-                    let _ = match decrypt_file(input, &output, with, &mut on_progress) {
-                        Ok(check) => {
-                            send(Update::FileDone(input.clone(), output.clone(), Some(check)))
+                    let _ = match decrypt_file_named(input, &output, with, &mut on_progress) {
+                        Ok(got) => {
+                            // A file that hid its name goes back under it. A
+                            // name that cannot be read or used is a note on a
+                            // finished decrypt, never a failure.
+                            let (landed, note) = match got.name {
+                                HiddenName::None => (output.clone(), None),
+                                HiddenName::Found(name) => (restore_name(&output, &name), None),
+                                HiddenName::Unreadable(why) => (
+                                    output.clone(),
+                                    Some(format!(
+                                        "Decrypted. The file hides its real name, and it could \
+                                         not be read ({why}), so it was saved under this name."
+                                    )),
+                                ),
+                            };
+                            send(Update::FileDone(
+                                input.clone(),
+                                landed,
+                                Some(got.signature),
+                                note,
+                            ))
                         }
                         Err(e) => send(Update::FileFailed(input.clone(), e.to_string())),
                     };
@@ -527,7 +617,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                             let out = unique_path(&dest_dir.join(name));
                             match std::fs::write(&out, out_bytes) {
                                 Ok(()) => {
-                                    let _ = send(Update::FileDone(input.clone(), out, None));
+                                    let _ = send(Update::FileDone(input.clone(), out, None, None));
                                 }
                                 Err(e) => {
                                     let _ = send(Update::FileFailed(input.clone(), e.to_string()));
@@ -626,6 +716,7 @@ fn report(
             input.to_path_buf(),
             output.to_path_buf(),
             None,
+            None,
         )),
         Err(e) => send(Update::FileFailed(input.to_path_buf(), e.to_string())),
     };
@@ -638,17 +729,24 @@ fn sign_bundle(
     lock: &Lock,
     armor: bool,
     sign: &SignKey,
+    hiding: bool,
 ) -> Result<PathBuf, String> {
     let key = sign
         .load()
         .map_err(|e| format!("could not unlock the signing key: {e}"))?;
     let signer = |m: &[u8], ns: &str| agepony_core::signing::sign_detached(&key, m, ns);
     let bytes = match lock {
-        Lock::Recipients(r) => agepony_core::signed::encrypt_bytes(tarball, r, armor, &signer),
+        Lock::Recipients(r) => agepony_core::signed::encrypt_bytes_named(
+            tarball,
+            r,
+            armor,
+            &signer,
+            hiding.then_some(BUNDLE_NAME),
+        ),
         Lock::Passphrase(p) => agepony_core::signed::encrypt_bytes_passphrase(
             tarball,
             p.clone(),
-            "bundle.tar",
+            BUNDLE_NAME,
             armor,
             &signer,
         ),
@@ -711,5 +809,137 @@ mod tests {
         // Partial failure has to be visible: a batch that says "3 files
         // written" while silently dropping two is the worst outcome here.
         assert_eq!(summarise(3, 2), "3 written, 2 failed");
+    }
+
+    fn wait(mut running: Running) -> Running {
+        for _ in 0..3000 {
+            running.drain();
+            if running.finished {
+                return running;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("the job did not finish");
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// The Files screen's two jobs, end to end: a batch encrypted with Hide
+    /// file name on and a typed name is numbered in pick order, and decrypting
+    /// the batch puts every real name back without replacing the originals.
+    #[test]
+    fn a_hidden_name_batch_is_numbered_and_restored() {
+        let dir = std::env::temp_dir().join("agepony-tasks-hidden");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("alpha.txt");
+        let b = dir.join("beta.pdf");
+        std::fs::write(&a, b"first").unwrap();
+        std::fs::write(&b, b"second").unwrap();
+
+        let id = age::x25519::Identity::generate();
+        let id_file = dir.join("key.txt");
+        {
+            use age::secrecy::ExposeSecret as _;
+            std::fs::write(&id_file, id.to_string().expose_secret()).unwrap();
+        }
+        let recipient = agepony_core::recipient::parse(&id.to_public().to_string()).unwrap();
+
+        let done = wait(spawn(
+            Job::Encrypt {
+                inputs: vec![a.clone(), b.clone()],
+                lock: Lock::Recipients(vec![recipient]),
+                armor: false,
+                sign: None,
+                hide_name: Some("box".to_owned()),
+            },
+            || {},
+        ));
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        assert_eq!(done.done[0].output, dir.join("box-1.age"));
+        assert_eq!(done.done[1].output, dir.join("box-2.age"));
+
+        let opened = wait(spawn(
+            Job::Decrypt {
+                inputs: vec![dir.join("box-1.age"), dir.join("box-2.age")],
+                unlock: Unlock::Identities {
+                    files: vec![id_file],
+                    passphrase: None,
+                },
+            },
+            || {},
+        ));
+        assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+        assert_eq!(opened.done[0].output, dir.join("alpha (2).txt"));
+        assert_eq!(opened.done[1].output, dir.join("beta (2).pdf"));
+        assert!(opened.done.iter().all(|o| o.note.is_none()));
+        assert_eq!(std::fs::read(dir.join("alpha (2).txt")).unwrap(), b"first");
+        assert_eq!(std::fs::read(dir.join("beta (2).pdf")).unwrap(), b"second");
+        assert_eq!(
+            names(&dir),
+            vec![
+                "alpha (2).txt",
+                "alpha.txt",
+                "beta (2).pdf",
+                "beta.pdf",
+                "box-1.age",
+                "box-2.age",
+                "key.txt",
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// With the name left blank every file gets its own random outer name,
+    /// and the archive job hides `bundle.tar` the same way.
+    #[test]
+    fn a_blank_hidden_name_is_random_for_files_and_for_the_archive() {
+        let dir = std::env::temp_dir().join("agepony-tasks-hidden-random");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("one.txt");
+        let b = dir.join("two.txt");
+        std::fs::write(&a, b"1").unwrap();
+        std::fs::write(&b, b"2").unwrap();
+        let pass = || SecretString::from("a passphrase for the test".to_owned());
+
+        let done = wait(spawn(
+            Job::EncryptBundle {
+                inputs: vec![a.clone(), b.clone()],
+                lock: Lock::Passphrase(pass()),
+                armor: false,
+                output: dir.join("bundle.tar.age"),
+                sign: None,
+                hide_name: Some(String::new()),
+            },
+            || {},
+        ));
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        let outer = done.done[0].output.clone();
+        let outer_name = outer.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(outer_name.len(), 16, "{outer_name}");
+        assert!(outer_name.ends_with(".age") && !outer_name.contains("bundle"));
+
+        let opened = wait(spawn(
+            Job::Decrypt {
+                inputs: vec![outer],
+                unlock: Unlock::Passphrase(pass()),
+            },
+            || {},
+        ));
+        assert!(opened.failed.is_empty(), "{:?}", opened.failed);
+        assert_eq!(opened.done[0].output, dir.join("bundle.tar"));
+        let entries = tar::extract(&std::fs::read(dir.join("bundle.tar")).unwrap()).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].name, "one.txt");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

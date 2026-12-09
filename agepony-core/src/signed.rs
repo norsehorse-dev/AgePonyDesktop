@@ -30,12 +30,16 @@ use std::path::Path;
 /// Makes an armored SSHSIG over `message` under `namespace`.
 pub type Signer<'a> = &'a dyn Fn(&[u8], &str) -> Result<String>;
 
-/// Wrap a fresh file key to every recipient, sign the v2 message, and return
-/// the file key with the full header stanza list (signature stanza last).
-fn prepare(
+/// Wrap a fresh file key to every recipient and return it with the header
+/// stanzas. With `hide_name`, an `agepony.com/name` stanza sealing that name
+/// follows the recipients' stanzas ([`crate::naming`]).
+///
+/// This is the header AgePony writes itself (see [`crate::agev1`]) rather than
+/// through the `age` crate, which can add neither a name stanza nor a
+/// signature stanza: both need the file key.
+pub(crate) fn wrap(
     recipients: &[Parsed],
-    plaintext_sha512: &[u8; 64],
-    signer: Signer<'_>,
+    hide_name: Option<&str>,
 ) -> Result<(zeroize::Zeroizing<[u8; 16]>, Vec<Stanza>)> {
     if recipients.is_empty() {
         return Err(CoreError::NoRecipients);
@@ -74,11 +78,30 @@ fn prepare(
             age::EncryptError::MixedRecipientAndPassphrase,
         ));
     }
-    if stanzas.iter().any(|s| s.tag == stanza::TYPE) {
+    if stanzas
+        .iter()
+        .any(|s| s.tag == stanza::TYPE || s.tag == crate::naming::TYPE)
+    {
         return Err(CoreError::SignedFile(
-            "a recipient produced a signature stanza".to_owned(),
+            "a recipient produced one of AgePony's own stanzas".to_owned(),
         ));
     }
+    if let Some(name) = hide_name {
+        stanzas.push(crate::naming::seal(file_key.expose_secret(), name)?);
+    }
+    Ok((fk, stanzas))
+}
+
+/// [`wrap`], then sign the v2 message and append the signature stanza. The
+/// signature covers every other stanza, a name stanza included.
+fn prepare(
+    recipients: &[Parsed],
+    plaintext_sha512: &[u8; 64],
+    signer: Signer<'_>,
+    hide_name: Option<&str>,
+) -> Result<(zeroize::Zeroizing<[u8; 16]>, Vec<Stanza>)> {
+    let (fk, mut stanzas) = wrap(recipients, hide_name)?;
+    let file_key = FileKey::new(Box::new(*fk));
 
     let message = stanza::v2_message(plaintext_sha512, &stanza::recipients_digest(&stanzas));
     let signature = signer(&message, stanza::NAMESPACE_V2)?;
@@ -136,9 +159,29 @@ pub fn encrypt_file(
     signer: Signer<'_>,
     on_progress: ProgressFn<'_>,
 ) -> Result<()> {
+    encrypt_file_named(input, output, recipients, armor, signer, None, on_progress)
+}
+
+/// [`encrypt_file`], optionally hiding the file's name: with `hide_name` the
+/// header also carries that name in an `agepony.com/name` stanza, covered by
+/// the signature, and `output` is expected to be a name that gives nothing
+/// away ([`crate::naming::outer_name`]).
+///
+/// # Errors
+///
+/// As [`encrypt_file`].
+pub fn encrypt_file_named(
+    input: &Path,
+    output: &Path,
+    recipients: &[Parsed],
+    armor: bool,
+    signer: Signer<'_>,
+    hide_name: Option<&str>,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
     let total = fs::metadata(input).map_err(io_at(input))?.len();
     let sha = hash_file(input, total, on_progress)?;
-    let (fk, stanzas) = prepare(recipients, &sha, signer)?;
+    let (fk, stanzas) = prepare(recipients, &sha, signer, hide_name)?;
 
     let mut reader = BufReader::with_capacity(CHUNK, File::open(input).map_err(io_at(input))?);
     let (guard, sink) = TempOut::create(output)?;
@@ -159,7 +202,7 @@ pub fn encrypt_file(
             &stanzas,
             &fk,
             &mut reader,
-            &mut second,
+            Some(&mut second),
             &mut progress,
         )?;
         armored.finish()?
@@ -170,7 +213,7 @@ pub fn encrypt_file(
             &stanzas,
             &fk,
             &mut reader,
-            &mut second,
+            Some(&mut second),
             &mut progress,
         )?;
         sink
@@ -187,12 +230,12 @@ pub fn encrypt_file(
     guard.commit()
 }
 
-fn write_body(
+pub(crate) fn write_body(
     out: &mut dyn Write,
     stanzas: &[Stanza],
     fk: &[u8; 16],
     reader: &mut dyn Read,
-    hasher: &mut Sha512,
+    mut hasher: Option<&mut Sha512>,
     progress: &mut dyn FnMut(u64) -> bool,
 ) -> Result<()> {
     out.write_all(&crate::agev1::header(stanzas, fk)?)?;
@@ -205,7 +248,9 @@ fn write_body(
             break;
         }
         let chunk = buf.get(..n).unwrap_or_default();
-        hasher.update(chunk);
+        if let Some(h) = hasher.as_deref_mut() {
+            h.update(chunk);
+        }
         payload.write_all(chunk)?;
         done = done.saturating_add(n as u64);
         if !progress(done) {
@@ -228,8 +273,24 @@ pub fn encrypt_bytes(
     armor: bool,
     signer: Signer<'_>,
 ) -> Result<Vec<u8>> {
+    encrypt_bytes_named(plaintext, recipients, armor, signer, None)
+}
+
+/// [`encrypt_bytes`], optionally hiding a name in the header (the multi-file
+/// archive with Hide file name on). See [`encrypt_file_named`].
+///
+/// # Errors
+///
+/// As [`encrypt_bytes`].
+pub fn encrypt_bytes_named(
+    plaintext: &[u8],
+    recipients: &[Parsed],
+    armor: bool,
+    signer: Signer<'_>,
+    hide_name: Option<&str>,
+) -> Result<Vec<u8>> {
     let sha: [u8; 64] = Sha512::digest(plaintext).into();
-    let (fk, stanzas) = prepare(recipients, &sha, signer)?;
+    let (fk, stanzas) = prepare(recipients, &sha, signer, hide_name)?;
     let mut hasher = Sha512::new();
     let mut reader = plaintext;
     let mut never_cancel = |_| true;
@@ -240,7 +301,7 @@ pub fn encrypt_bytes(
             &stanzas,
             &fk,
             &mut reader,
-            &mut hasher,
+            Some(&mut hasher),
             &mut never_cancel,
         )?;
         Ok(armored.finish()?)
@@ -251,7 +312,7 @@ pub fn encrypt_bytes(
             &stanzas,
             &fk,
             &mut reader,
-            &mut hasher,
+            Some(&mut hasher),
             &mut never_cancel,
         )?;
         Ok(out)

@@ -243,6 +243,172 @@ pub fn encrypt_bytes_to_file(
     guard.commit()
 }
 
+/// Encrypt `input` to `output` with its real name hidden inside the file
+/// ("Hide file name"). `output` should be a name that gives nothing away
+/// ([`crate::naming::outer_name`]); `real_name` is what a decrypt restores.
+///
+/// Public-key recipients get an `agepony.com/name` header stanza, so plain
+/// `age -d` still returns the bare file. A passphrase file cannot carry
+/// another stanza, so its payload becomes a small named bundle
+/// ([`crate::archive::named_bundle`]); `age -d | tar -x` writes the file under
+/// its name.
+///
+/// # Errors
+///
+/// As [`encrypt_file`], plus [`CoreError::HiddenName`] if the file changes
+/// size while it is being read.
+pub fn encrypt_file_hiding(
+    input: &Path,
+    output: &Path,
+    to: To<'_>,
+    armor: bool,
+    real_name: &str,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    let total = fs::metadata(input).map_err(io_at(input))?.len();
+    let source = File::open(input).map_err(io_at(input))?;
+    let mut reader = BufReader::with_capacity(CHUNK, source);
+    encrypt_reader_hiding(
+        &mut reader,
+        total,
+        output,
+        to,
+        armor,
+        real_name,
+        on_progress,
+    )
+}
+
+/// [`encrypt_file_hiding`] for a plaintext held in memory: the multi-file
+/// archive, whose real name is the archive's.
+///
+/// # Errors
+///
+/// As [`encrypt_file_hiding`].
+pub fn encrypt_bytes_to_file_hiding(
+    plaintext: &[u8],
+    output: &Path,
+    to: To<'_>,
+    armor: bool,
+    real_name: &str,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    let mut reader = plaintext;
+    encrypt_reader_hiding(
+        &mut reader,
+        plaintext.len() as u64,
+        output,
+        to,
+        armor,
+        real_name,
+        on_progress,
+    )
+}
+
+/// A reader that reports progress and turns a cancel into an I/O error, for
+/// writers that only see a `Read`.
+struct Counted<'a, 'p> {
+    inner: &'a mut dyn Read,
+    done: u64,
+    total: u64,
+    on_progress: ProgressFn<'p>,
+    cancelled: bool,
+}
+
+impl Read for Counted<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done = self.done.saturating_add(n as u64);
+        let frac = if self.total == 0 {
+            1.0
+        } else {
+            (self.done as f32 / self.total as f32).clamp(0.0, 1.0)
+        };
+        if !(self.on_progress)(frac) {
+            self.cancelled = true;
+            return Err(std::io::Error::other("cancelled"));
+        }
+        Ok(n)
+    }
+}
+
+fn encrypt_reader_hiding(
+    reader: &mut dyn Read,
+    total: u64,
+    output: &Path,
+    to: To<'_>,
+    armor: bool,
+    real_name: &str,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    match to {
+        To::Recipients(rs) => {
+            let (fk, stanzas) = crate::signed::wrap(rs, Some(real_name))?;
+            let (guard, sink) = TempOut::create(output)?;
+            let mut progress = |done: u64| {
+                let frac = if total == 0 {
+                    1.0
+                } else {
+                    (done as f32 / total as f32).clamp(0.0, 1.0)
+                };
+                on_progress(frac)
+            };
+            let mut sink = if armor {
+                let mut armored = ArmoredWriter::wrap_output(sink, Format::AsciiArmor)?;
+                crate::signed::write_body(
+                    &mut armored,
+                    &stanzas,
+                    &fk,
+                    reader,
+                    None,
+                    &mut progress,
+                )?;
+                armored.finish()?
+            } else {
+                let mut sink = sink;
+                crate::signed::write_body(&mut sink, &stanzas, &fk, reader, None, &mut progress)?;
+                sink
+            };
+            sink.flush()?;
+            sink.sync_all().map_err(io_at(output))?;
+            guard.commit()
+        }
+        To::Passphrase(p) => {
+            use crate::archive::named_bundle;
+            let encryptor = crate::passphrase::encryptor(p)?;
+            let mut counted = Counted {
+                inner: reader,
+                done: 0,
+                total,
+                on_progress,
+                cancelled: false,
+            };
+            let (guard, sink) = TempOut::create(output)?;
+            let mut sink = if armor {
+                let armored = ArmoredWriter::wrap_output(sink, Format::AsciiArmor)?;
+                let mut w = encryptor.wrap_output(armored)?;
+                let wrote = named_bundle::write_stream(&mut w, real_name, &mut counted, total);
+                if counted.cancelled {
+                    return Err(CoreError::Cancelled);
+                }
+                wrote?;
+                w.finish()?.finish()?
+            } else {
+                let mut w = encryptor.wrap_output(sink)?;
+                let wrote = named_bundle::write_stream(&mut w, real_name, &mut counted, total);
+                if counted.cancelled {
+                    return Err(CoreError::Cancelled);
+                }
+                wrote?;
+                w.finish()?
+            };
+            sink.flush()?;
+            sink.sync_all().map_err(io_at(output))?;
+            guard.commit()
+        }
+    }
+}
+
 /// Encrypt `plaintext` held in memory and return the ciphertext.
 ///
 /// This is the Text screen's counterpart to [`encrypt_file`]: a pasted note is

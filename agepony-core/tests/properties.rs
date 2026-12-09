@@ -303,3 +303,96 @@ proptest! {
         prop_assert!(!out.exists(), "a failed decrypt left {} behind", out.display());
     }
 }
+
+// ------------------------------------------------------ Hide file name ---
+//
+// The named bundle is read from decrypted plaintext, which is whatever the
+// sender chose to encrypt, and the name it yields is used as a file name.
+// The tag recipient parser sees anything a user pastes.
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(256))]
+
+    /// Neither reader may panic, and the two must agree on what is a bundle.
+    #[test]
+    fn named_bundle_readers_never_panic_and_agree(
+        bytes in proptest::collection::vec(any::<u8>(), 0..4096),
+    ) {
+        use agepony_core::archive::named_bundle;
+        let whole = named_bundle::parse(&bytes);
+        let mut out = Vec::new();
+        let streamed = named_bundle::parse_stream(bytes.as_slice(), &mut out);
+        if let (Ok(Some(w)), Ok(Some(name))) = (&whole, &streamed) {
+            prop_assert_eq!(&w.name, name);
+            prop_assert_eq!(&w.payload, &out);
+        }
+    }
+
+    /// A bundle with bytes flipped after its marker is damaged or still a
+    /// bundle; it never panics and never turns into a different payload size
+    /// than the header declared.
+    #[test]
+    fn a_corrupted_named_bundle_never_panics(
+        payload in proptest::collection::vec(any::<u8>(), 0..2000),
+        at in any::<prop::sample::Index>(),
+        bit in 0_u8..8,
+    ) {
+        use agepony_core::archive::named_bundle;
+        let mut bundle = named_bundle::build("name.bin", &payload).unwrap();
+        let i = at.index(bundle.len());
+        bundle[i] ^= 1 << bit;
+        let _ = named_bundle::parse(&bundle);
+        let mut out = Vec::new();
+        let _ = named_bundle::parse_stream(bundle.as_slice(), &mut out);
+    }
+
+    /// Whatever a file says its name is, the name used on disk is one path
+    /// component that cannot leave the folder.
+    #[test]
+    fn a_restored_name_is_always_one_safe_component(name in ".*") {
+        let safe = agepony_core::naming::safe_file_name(&name, "file");
+        prop_assert!(!safe.is_empty());
+        prop_assert!(safe != "." && safe != "..");
+        prop_assert!(!safe.contains('/') && !safe.contains('\\') && !safe.contains('\0'));
+        prop_assert!(safe.chars().count() <= 200);
+    }
+
+    /// A sealed name always fits the stanza, and what is sealed is what opens.
+    #[test]
+    fn any_name_seals_and_opens_as_its_normalized_form(
+        name in ".*",
+        key in proptest::array::uniform16(any::<u8>()),
+    ) {
+        use agepony_core::naming;
+        let normalized = naming::normalize(&name);
+        prop_assert!(normalized.len() <= naming::MAX_NAME_BYTES);
+        let stanza = naming::seal(&key, &name).unwrap();
+        prop_assert_eq!(stanza.body.len(), naming::BODY_LENGTH);
+        prop_assert_eq!(
+            naming::open_header(&key, &[stanza]),
+            naming::Opening::Opened(normalized)
+        );
+    }
+
+    /// A name stanza with any body is absent, unreadable or opened; no panic.
+    #[test]
+    fn a_name_stanza_with_any_body_never_panics(
+        body in proptest::collection::vec(any::<u8>(), 0..400),
+        args in proptest::collection::vec("[a-z0-9]{0,4}", 0..3),
+    ) {
+        let stanza = age_core::format::Stanza {
+            tag: agepony_core::naming::TYPE.to_owned(),
+            args,
+            body,
+        };
+        let _ = agepony_core::naming::open_header(&[1; 16], &[stanza]);
+    }
+
+    /// The tag recipient parser survives anything pasted into it.
+    #[test]
+    fn tag_recipient_parse_never_panics(s in ".*") {
+        let _ = agepony_core::tagv2::Recipient::from_bech32(&s);
+        let _ = agepony_core::recipient::parse(&format!("age1tag1{s}"));
+        let _ = agepony_core::recipient::parse(&format!("age1tagpq1{s}"));
+    }
+}

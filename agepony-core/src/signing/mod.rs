@@ -329,6 +329,44 @@ pub fn verify_detached_any(
     }
 }
 
+/// Verify a detached SSHSIG under whichever namespace it was made with.
+///
+/// There is no standard namespace for signing a file: `ssh-keygen -Y sign -n
+/// file` is as common as any other, and a verifier that insists on its own
+/// rejects them all. So this accepts any namespace and reports the one the
+/// signature carries in [`Verdict::namespace`], for the caller to show. A
+/// trusted signer's own `namespaces=` restriction still applies afterwards
+/// (`Signer::refusal`).
+///
+/// The two namespaces AgePony uses for signatures inside encrypted files are
+/// refused here. They sign a digest structure, not a file's bytes, so one of
+/// them offered as a detached signature is never what it claims to be.
+///
+/// # Errors
+///
+/// [`CoreError::InvalidSignature`] for a malformed blob, as
+/// [`verify_detached`].
+pub fn verify_detached_any_namespace(signature: &[u8], message: &[u8]) -> Result<Verdict> {
+    let first = verify_detached(signature, message, NAMESPACE)?;
+    if first.valid || first.namespace == NAMESPACE {
+        return Ok(first);
+    }
+    if first.namespace == stanza::NAMESPACE_V2
+        || first.namespace == crate::archive::signed_bundle::NAMESPACE_V2
+    {
+        return Ok(Verdict {
+            reason: Some(
+                "this signature was made for the inside of an encrypted AgePony file, \
+                 not for a file on its own"
+                    .to_owned(),
+            ),
+            ..first
+        });
+    }
+    let namespace = first.namespace;
+    verify_detached(signature, message, &namespace)
+}
+
 /// The OpenSSH-style SHA256 fingerprint of a public-key wire blob, rendered as
 /// `ssh-keygen -lf` prints it (`SHA256:` + unpadded base64). Matches Android's
 /// `StoredSigner.sshFingerprint` byte for byte.
@@ -554,5 +592,55 @@ mod tests {
                 .expect("verify")
                 .valid
         );
+    }
+
+    #[test]
+    fn any_namespace_verifies_and_says_which_one() {
+        for ns in [
+            "file",
+            "git",
+            "someone@example.org",
+            NAMESPACE,
+            NAMESPACE_QUALIFIED,
+        ] {
+            let sig = sign_detached(ED_KEY, MSG, ns).expect("sign");
+            let v = verify_detached_any_namespace(sig.as_bytes(), MSG).expect("verify");
+            assert!(v.valid, "{ns}: {:?}", v.reason);
+            assert_eq!(v.namespace, ns);
+        }
+    }
+
+    #[test]
+    fn any_namespace_still_fails_a_changed_message() {
+        let sig = sign_detached(ED_KEY, MSG, "file").expect("sign");
+        let v = verify_detached_any_namespace(sig.as_bytes(), b"another message").expect("verify");
+        assert!(!v.valid);
+        assert_eq!(v.namespace, "file");
+    }
+
+    #[test]
+    fn the_namespaces_for_encrypted_files_are_refused_on_a_detached_signature() {
+        for ns in [
+            stanza::NAMESPACE_V2,
+            crate::archive::signed_bundle::NAMESPACE_V2,
+        ] {
+            let sig = sign_detached(ED_KEY, MSG, ns).expect("sign");
+            let v = verify_detached_any_namespace(sig.as_bytes(), MSG).expect("verify");
+            assert!(!v.valid, "{ns}");
+            assert!(
+                v.reason
+                    .unwrap_or_default()
+                    .contains("encrypted AgePony file")
+            );
+        }
+    }
+
+    #[test]
+    fn any_namespace_covers_the_post_quantum_signing_keys() {
+        let key = mldsa::generate().expect("generate");
+        let sig = sign_detached(&key.secret, MSG, "file").expect("sign");
+        let v = verify_detached_any_namespace(sig.as_bytes(), MSG).expect("verify");
+        assert!(v.valid, "{:?}", v.reason);
+        assert_eq!(v.namespace, "file");
     }
 }

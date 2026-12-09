@@ -36,6 +36,7 @@ pub fn add_paths(app: &mut App, paths: Vec<PathBuf>) -> usize {
             size,
             outcome: None,
             signature: None,
+            note: None,
         });
         added += 1;
     }
@@ -234,6 +235,11 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
     };
     app.status = None;
 
+    let hide_name = app
+        .files
+        .hide_name
+        .then(|| app.files.outer_name.trim().to_owned());
+
     // Bundling only applies to more than one file; with one it is a plain seal.
     let job = if app.files.bundle && inputs.len() > 1 {
         let dir = inputs
@@ -246,6 +252,7 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
             armor: app.files.armor,
             output: dir.join("bundle.tar.age"),
             sign,
+            hide_name,
         }
     } else {
         tasks::Job::Encrypt {
@@ -253,6 +260,7 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
             lock,
             armor: app.files.armor,
             sign,
+            hide_name,
         }
     };
     app.files.seal_job = Some(tasks::spawn(job, repaint));
@@ -358,12 +366,48 @@ fn seal_options(app: &mut App, ui: &mut egui::Ui) {
         }
 
         ui.add_space(theme::space::SM);
+        hide_name_options(app, ui);
+
+        ui.add_space(theme::space::SM);
         let mut key_id = app.files.sign_key_id.take();
         let mut pass = std::mem::take(&mut app.files.sign_passphrase);
         super::signature::sign_with_picker(app, ui, "files", &mut key_id, &mut pass);
         app.files.sign_key_id = key_id;
         app.files.sign_passphrase = pass;
     });
+}
+
+/// The Hide file name switch and, while it is on, the outer name field.
+fn hide_name_options(app: &mut App, ui: &mut egui::Ui) {
+    ui.checkbox(&mut app.files.hide_name, "Hide file name")
+        .on_hover_text(
+            "Save the encrypted file under a name that gives nothing away. The real name \
+             goes inside the file and comes back when it is decrypted.",
+        );
+    if !app.files.hide_name {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label("Save as");
+        ui.add(
+            egui::TextEdit::singleline(&mut app.files.outer_name)
+                .hint_text("blank for a random name")
+                .desired_width(220.0),
+        );
+        ui.weak(".age");
+    });
+    let several = count(app, FileAction::Seal) > 1 && !app.files.bundle;
+    let typed = !app.files.outer_name.trim().is_empty();
+    ui.weak(match (typed, several) {
+        (true, true) => "Each file gets this name with a number: name-1.age, name-2.age.",
+        (true, false) => "The real name is kept inside the encrypted file.",
+        (false, true) => "Each file gets its own random name. The real names are kept inside.",
+        (false, false) => "The file gets a random name. The real name is kept inside.",
+    });
+    ui.weak(
+        "AgePony puts the real name back on decrypt. Plain age opens the file too, \
+         under the name you see here.",
+    );
 }
 
 fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
@@ -521,6 +565,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
         FileAction::Open => app.files.open_job.as_ref(),
     };
     let busy = job.is_some_and(tasks::Running::in_flight);
+    let hiding = app.files.hide_name;
 
     let mut remove: Option<usize> = None;
     let mut reveal: Option<PathBuf> = None;
@@ -538,7 +583,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
             || row.path.display().to_string(),
             |n| n.to_string_lossy().into_owned(),
         );
-        let (state, detail) = row_presentation(row, job);
+        let (state, detail) = row_presentation(row, job, hiding);
         let glyph = match action {
             FileAction::Seal => theme::icon::LOCK,
             FileAction::Open => theme::icon::LOCK_OPEN,
@@ -560,6 +605,9 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
             if let Some(Ok(output)) = &row.outcome {
                 reveal = Some(output.clone());
             }
+        }
+        if let Some(note) = &row.note {
+            ui.weak(note);
         }
         if let Some(check) = row.signature.as_ref().filter(|c| c.is_signed()) {
             let saved = match &row.outcome {
@@ -595,7 +643,11 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
 
 /// A row's display state and detail line, derived from its stored outcome and
 /// whatever the group's job says about it right now.
-fn row_presentation(row: &QueuedFile, job: Option<&tasks::Running>) -> (theme::RowState, String) {
+fn row_presentation(
+    row: &QueuedFile,
+    job: Option<&tasks::Running>,
+    hiding: bool,
+) -> (theme::RowState, String) {
     match &row.outcome {
         Some(Ok(output)) => {
             let name = output.file_name().map_or_else(
@@ -610,7 +662,7 @@ fn row_presentation(row: &QueuedFile, job: Option<&tasks::Running>) -> (theme::R
                 if job.current.as_deref() == Some(row.path.as_path()) {
                     return (
                         theme::RowState::Running(job.file_progress),
-                        pending_detail(row),
+                        pending_detail(row, hiding),
                     );
                 }
                 if let Some(done) = job.done.iter().find(|o| o.input == row.path) {
@@ -624,14 +676,17 @@ fn row_presentation(row: &QueuedFile, job: Option<&tasks::Running>) -> (theme::R
                     return (theme::RowState::Failed, why.clone());
                 }
             }
-            (theme::RowState::Queued, pending_detail(row))
+            (theme::RowState::Queued, pending_detail(row, hiding))
         }
     }
 }
 
-/// "4.2 MB → report.pdf.age", before anything has run.
-fn pending_detail(row: &QueuedFile) -> String {
+/// "4.2 MB → report.pdf.age", before anything has run. With Hide file name
+/// on, the output's name is not the input's, and a random one is not known
+/// until the file is written.
+fn pending_detail(row: &QueuedFile, hiding: bool) -> String {
     let target = match row.action {
+        FileAction::Seal if hiding => "a file with its name hidden".to_owned(),
         FileAction::Seal => {
             let mut n = row.path.file_name().map_or_else(
                 || row.path.display().to_string(),
@@ -737,8 +792,13 @@ mod tests {
             size: Some(4_400_000),
             outcome: None,
             signature: None,
+            note: None,
         };
-        assert_eq!(pending_detail(&seal), "4.2 MiB → report.pdf.age");
+        assert_eq!(pending_detail(&seal, false), "4.2 MiB → report.pdf.age");
+        assert_eq!(
+            pending_detail(&seal, true),
+            "4.2 MiB → a file with its name hidden"
+        );
 
         let open = QueuedFile {
             path: PathBuf::from("/tmp/report.pdf.age"),
@@ -746,7 +806,9 @@ mod tests {
             size: None,
             outcome: None,
             signature: None,
+            note: None,
         };
-        assert_eq!(pending_detail(&open), "→ report.pdf");
+        assert_eq!(pending_detail(&open, false), "→ report.pdf");
+        assert_eq!(pending_detail(&open, true), "→ report.pdf");
     }
 }

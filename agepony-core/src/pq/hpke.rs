@@ -32,20 +32,20 @@ const MODE_BASE: u8 = 0x00;
 const VERSION: &[u8] = b"HPKE-v1";
 
 /// `"HPKE" || I2OSP(kem_id, 2) || I2OSP(kdf_id, 2) || I2OSP(aead_id, 2)`.
-fn suite_id() -> [u8; 10] {
+fn suite_id(kem_id: u16) -> [u8; 10] {
     let mut out = [0_u8; 10];
     out[..4].copy_from_slice(b"HPKE");
-    out[4..6].copy_from_slice(&KEM_ID.to_be_bytes());
+    out[4..6].copy_from_slice(&kem_id.to_be_bytes());
     out[6..8].copy_from_slice(&KDF_ID.to_be_bytes());
     out[8..10].copy_from_slice(&AEAD_ID.to_be_bytes());
     out
 }
 
 /// `LabeledExtract(salt, label, ikm)` from RFC 9180 §4.
-fn labeled_extract(salt: &[u8], label: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]> {
+fn labeled_extract(kem_id: u16, salt: &[u8], label: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]> {
     let mut labeled_ikm = Vec::with_capacity(VERSION.len() + 10 + label.len() + ikm.len());
     labeled_ikm.extend_from_slice(VERSION);
-    labeled_ikm.extend_from_slice(&suite_id());
+    labeled_ikm.extend_from_slice(&suite_id(kem_id));
     labeled_ikm.extend_from_slice(label);
     labeled_ikm.extend_from_slice(ikm);
 
@@ -56,14 +56,20 @@ fn labeled_extract(salt: &[u8], label: &[u8], ikm: &[u8]) -> Zeroizing<[u8; 32]>
 }
 
 /// `LabeledExpand(prk, label, info, L)` from RFC 9180 §4.
-fn labeled_expand(prk: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) -> Result<()> {
+fn labeled_expand(
+    kem_id: u16,
+    prk: &[u8; 32],
+    label: &[u8],
+    context: &[u8],
+    out: &mut [u8],
+) -> Result<()> {
     let len = u16::try_from(out.len())
         .map_err(|_| CoreError::BareIo(std::io::Error::other("hpke expand length overflow")))?;
 
     let mut info = Vec::with_capacity(2 + VERSION.len() + 10 + label.len() + context.len());
     info.extend_from_slice(&len.to_be_bytes());
     info.extend_from_slice(VERSION);
-    info.extend_from_slice(&suite_id());
+    info.extend_from_slice(&suite_id(kem_id));
     info.extend_from_slice(label);
     info.extend_from_slice(context);
 
@@ -74,22 +80,26 @@ fn labeled_expand(prk: &[u8; 32], label: &[u8], context: &[u8], out: &mut [u8]) 
 }
 
 /// The base-mode key schedule. Returns the AEAD key and base nonce.
-fn key_schedule(shared_secret: &[u8], info: &[u8]) -> Result<(Zeroizing<[u8; NK]>, [u8; NN])> {
+fn key_schedule(
+    kem_id: u16,
+    shared_secret: &[u8],
+    info: &[u8],
+) -> Result<(Zeroizing<[u8; NK]>, [u8; NN])> {
     // psk and psk_id are empty in base mode.
-    let psk_id_hash = labeled_extract(&[], b"psk_id_hash", &[]);
-    let info_hash = labeled_extract(&[], b"info_hash", info);
+    let psk_id_hash = labeled_extract(kem_id, &[], b"psk_id_hash", &[]);
+    let info_hash = labeled_extract(kem_id, &[], b"info_hash", info);
 
     let mut context = Vec::with_capacity(1 + 32 + 32);
     context.push(MODE_BASE);
     context.extend_from_slice(psk_id_hash.as_ref());
     context.extend_from_slice(info_hash.as_ref());
 
-    let secret = labeled_extract(shared_secret, b"secret", &[]);
+    let secret = labeled_extract(kem_id, shared_secret, b"secret", &[]);
 
     let mut key = Zeroizing::new([0_u8; NK]);
-    labeled_expand(&secret, b"key", &context, key.as_mut())?;
+    labeled_expand(kem_id, &secret, b"key", &context, key.as_mut())?;
     let mut base_nonce = [0_u8; NN];
-    labeled_expand(&secret, b"base_nonce", &context, &mut base_nonce)?;
+    labeled_expand(kem_id, &secret, b"base_nonce", &context, &mut base_nonce)?;
 
     Ok((key, base_nonce))
 }
@@ -101,7 +111,23 @@ fn key_schedule(shared_secret: &[u8], info: &[u8]) -> Result<(Zeroizing<[u8; NK]
 /// [`CoreError::BareIo`] if the key schedule or the AEAD rejects its inputs,
 /// which for well-formed inputs cannot happen.
 pub fn seal(shared_secret: &[u8], info: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
-    let (key, nonce) = key_schedule(shared_secret, info)?;
+    seal_for(KEM_ID, shared_secret, info, plaintext)
+}
+
+/// [`seal`] for another KEM: the same KDF and AEAD, with `kem_id` in the suite
+/// identifier. The tag recipients ([`crate::tagv2`]) use DHKEM(P-256) and
+/// MLKEM768-P256.
+///
+/// # Errors
+///
+/// As [`seal`].
+pub fn seal_for(
+    kem_id: u16,
+    shared_secret: &[u8],
+    info: &[u8],
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    let (key, nonce) = key_schedule(kem_id, shared_secret, info)?;
     let cipher = ChaCha20Poly1305::new(&Key::from(
         *<Zeroizing<[u8; NK]> as core::ops::Deref>::deref(&key),
     ));
@@ -128,7 +154,21 @@ pub fn open(
     info: &[u8],
     ciphertext: &[u8],
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
-    let (key, nonce) = key_schedule(shared_secret, info)?;
+    open_for(KEM_ID, shared_secret, info, ciphertext)
+}
+
+/// [`open`] for another KEM. See [`seal_for`].
+///
+/// # Errors
+///
+/// As [`open`].
+pub fn open_for(
+    kem_id: u16,
+    shared_secret: &[u8],
+    info: &[u8],
+    ciphertext: &[u8],
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let (key, nonce) = key_schedule(kem_id, shared_secret, info)?;
     let cipher = ChaCha20Poly1305::new(&Key::from(
         *<Zeroizing<[u8; NK]> as core::ops::Deref>::deref(&key),
     ));
@@ -192,6 +232,6 @@ mod tests {
 
     #[test]
     fn the_suite_id_matches_the_specification() {
-        assert_eq!(suite_id(), *b"HPKE\x64\x7a\x00\x01\x00\x03");
+        assert_eq!(suite_id(KEM_ID), *b"HPKE\x64\x7a\x00\x01\x00\x03");
     }
 }

@@ -16,6 +16,8 @@
 //! - [`encrypt`] / [`decrypt`] — streaming file operations with progress
 //! - [`pq`] — the standardised `mlkem768x25519` recipient (Phase 4)
 //! - [`piv`] — the `piv-p256` (`age1yubikey1…`) recipient
+//! - [`naming`] — "Hide file name": the name stanza and the name rules
+//! - [`tagv2`] — tag recipients (`age1tag1…`, `age1tagpq1…`) as age 1.4 writes them
 //! - [`lock`] — the app lock and duress PIN
 //! - [`notes`] — notes, titles sealed under the lock
 
@@ -43,6 +45,7 @@ pub mod error;
 pub mod identity;
 pub mod lock;
 pub mod migrate;
+pub mod naming;
 pub mod notes;
 pub mod passphrase;
 pub mod piv;
@@ -52,6 +55,7 @@ pub mod recipient;
 pub mod signed;
 pub mod signing;
 pub mod store;
+pub mod tagv2;
 pub mod vault;
 
 pub use error::{CoreError, Result};

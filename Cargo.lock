@@ -272,6 +272,7 @@ dependencies = [
  "shake",
  "ssh-key",
  "thiserror 2.0.19",
+ "unicode-segmentation",
  "x25519-dalek 3.0.0",
  "zeroize",
 ]
