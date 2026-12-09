@@ -321,18 +321,28 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
     let mut run_text = false;
     theme::card(ui, |ui| {
         ui.add_space(theme::space::SM);
-        let selected = usize::from(app.sign.verify_text_mode);
+        let selected = if app.sign.verify_many {
+            2
+        } else {
+            usize::from(app.sign.verify_text_mode)
+        };
         let picked = ui
             .push_id("verify-filetext", |ui| {
-                theme::segmented(ui, &["Files", "Text"], selected)
+                theme::segmented(ui, &["File", "Text", "Many files"], selected)
             })
             .inner;
         if let Some(i) = picked {
             app.sign.verify_text_mode = i == 1;
+            app.sign.verify_many = i == 2;
             app.sign.verify_result = None;
         }
 
         verify_signer_picker(app, ui);
+
+        if app.sign.verify_many {
+            verify_many(app, ui);
+            return;
+        }
 
         if app.sign.verify_text_mode {
             ui.add_space(theme::space::SM);
@@ -413,6 +423,249 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
     show_verdict(app, ui);
 }
 
+/// Verify many files at once: each `X` against the `X.sig` beside it.
+fn verify_many(app: &mut App, ui: &mut egui::Ui) {
+    ui.add_space(theme::space::SM);
+    ui.label(
+        "Pick files together with their .sig files, or a folder. Each file is checked \
+         against the .sig of the same name next to it.",
+    );
+    ui.add_space(theme::space::SM);
+    let busy = app.sign.batch.rx.is_some();
+    ui.horizontal(|ui| {
+        if theme::secondary_button(ui, "Choose files…").clicked() && !busy {
+            if let Some(files) = rfd::FileDialog::new().pick_files() {
+                start_batch_verify(app, ui.ctx(), files, None);
+            }
+        }
+        if theme::secondary_button(ui, "Choose a folder…").clicked() && !busy {
+            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                match agepony_core::folder::batch_files(&dir) {
+                    Ok((files, truncated)) => {
+                        let note = truncated.then(|| {
+                            format!(
+                                "The folder holds more than one run takes ({} files). \
+                                 Run again on the subfolders that were not reached.",
+                                agepony_core::folder::MAX_BATCH_FILES
+                            )
+                        });
+                        let paths = files.into_iter().map(|(p, _)| p).collect();
+                        start_batch_verify(app, ui.ctx(), paths, note);
+                    }
+                    Err(e) => app.status = Some(e.to_string()),
+                }
+            }
+        }
+    });
+
+    // Collect what the worker has finished.
+    let mut finished = false;
+    if let Some(rx) = &app.sign.batch.rx {
+        loop {
+            match rx.try_recv() {
+                Ok(row) => app.sign.batch.rows.push(row),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    finished = true;
+                    break;
+                }
+            }
+        }
+    }
+    if finished {
+        app.sign.batch.rx = None;
+    }
+
+    let batch = &app.sign.batch;
+    if batch.total == 0 && batch.alone.is_empty() && batch.note.is_none() {
+        return;
+    }
+    ui.add_space(theme::space::SM);
+    if batch.total > 0 {
+        ui.weak(format!(
+            "{} of {} checked{}",
+            batch.rows.len(),
+            batch.total,
+            if batch.rx.is_some() { "…" } else { "" }
+        ));
+    } else {
+        ui.weak("None of those files has a .sig file next to it.");
+    }
+    if let Some(note) = &batch.note {
+        ui.weak(note);
+    }
+
+    // Outcomes are worked out now, not when the row arrived, so trusting a
+    // signer from one row updates every other row signed by the same key.
+    let outcomes: Vec<Result<VerifyOutcome, String>> = app
+        .sign
+        .batch
+        .rows
+        .iter()
+        .map(|row| match &row.verdict {
+            Ok(v) => Ok(outcome_for(app, v)),
+            Err(why) => Err(why.clone()),
+        })
+        .collect();
+    let mut trust: Option<(usize, Vec<u8>)> = None;
+    for (i, outcome) in outcomes.iter().enumerate() {
+        let Some(row) = app.sign.batch.rows.get_mut(i) else {
+            continue;
+        };
+        let name = row
+            .file
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+        ui.add_space(theme::space::TIGHT);
+        match outcome {
+            Err(why) => {
+                ui.colored_label(theme::danger_ink(ui), format!("⚠ {name}: {why}"));
+            }
+            Ok(o) => {
+                match &o.trust {
+                    Trust::Known(who) => {
+                        ui.colored_label(theme::ACCENT, format!("✓ {name}: signed by {who}"));
+                    }
+                    Trust::ValidUnknown(_) => {
+                        ui.colored_label(
+                            theme::PQ_BADGE,
+                            format!("✓ {name}: valid, signer not in your trusted list"),
+                        );
+                    }
+                    Trust::Unexpected(who) => {
+                        ui.colored_label(
+                            theme::PQ_BADGE,
+                            format!("⚠ {name}: signed by {who}, not a signer you selected"),
+                        );
+                    }
+                    Trust::Invalid(reason) => {
+                        ui.colored_label(
+                            theme::danger_ink(ui),
+                            format!("⚠ {name}: not valid, {reason}"),
+                        );
+                    }
+                    Trust::Refused(who, why) => {
+                        ui.colored_label(
+                            theme::danger_ink(ui),
+                            format!("⚠ {name}: signed by {who}, not accepted: {why}"),
+                        );
+                    }
+                }
+                let mut detail = o.key_type.clone();
+                if !o.namespace.is_empty() {
+                    detail.push_str(&format!("  ·  namespace {}", o.namespace));
+                }
+                if let Some(fp) = &o.fingerprint {
+                    detail.push_str(&format!("  ·  {fp}"));
+                }
+                ui.weak(detail);
+                if let Trust::ValidUnknown(wire) = &o.trust {
+                    ui.push_id(("batch-trust", i), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut row.trust_name)
+                                    .hint_text("A name for this signer")
+                                    .desired_width(220.0),
+                            );
+                            let can = !row.trust_name.trim().is_empty();
+                            if can && theme::secondary_button(ui, "Trust").clicked() {
+                                trust = Some((i, wire.clone()));
+                            }
+                        });
+                    });
+                }
+            }
+        }
+    }
+    if !app.sign.batch.alone.is_empty() {
+        ui.add_space(theme::space::SM);
+        ui.weak(format!(
+            "No .sig file next to: {}",
+            list_names(&app.sign.batch.alone)
+        ));
+    }
+
+    if let Some((i, wire)) = trust {
+        let name = app
+            .sign
+            .batch
+            .rows
+            .get(i)
+            .map(|r| r.trust_name.trim().to_owned())
+            .unwrap_or_default();
+        match app.signers.add_from_wire(
+            &name,
+            &wire,
+            signing::signers::SignerSource::FromVerification,
+        ) {
+            Ok(_) => {
+                app.save_signers();
+                app.status = Some("Signer added to your trusted list.".to_owned());
+            }
+            Err(e) => app.status = Some(e.to_string()),
+        }
+    }
+}
+
+/// Up to eight file names, then how many more.
+fn list_names(paths: &[PathBuf]) -> String {
+    let shown: Vec<String> = paths
+        .iter()
+        .take(8)
+        .map(|p| {
+            p.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        })
+        .collect();
+    let more = paths.len().saturating_sub(shown.len());
+    if more > 0 {
+        format!("{} and {more} more", shown.join(", "))
+    } else {
+        shown.join(", ")
+    }
+}
+
+fn start_batch_verify(
+    app: &mut App,
+    ctx: &egui::Context,
+    paths: Vec<PathBuf>,
+    note: Option<String>,
+) {
+    let (pairs, alone) = agepony_core::folder::pair_signatures(&paths);
+    let (tx, rx) = std::sync::mpsc::channel();
+    app.sign.batch = crate::app::BatchVerify {
+        rx: (!pairs.is_empty()).then_some(rx),
+        total: pairs.len(),
+        rows: Vec::new(),
+        alone,
+        note,
+    };
+    if pairs.is_empty() {
+        return;
+    }
+    let ctx = ctx.clone();
+    // Hashing is the slow part, so it runs off the UI thread. The worker owns
+    // only paths; what a verdict means is decided on this side.
+    std::thread::spawn(move || {
+        for (file, sig) in pairs {
+            let verdict = std::fs::read(&sig)
+                .map_err(|e| format!("the .sig file could not be read ({e})"))
+                .and_then(|sig| {
+                    signing::verify_file_any_namespace(&file, &sig).map_err(|e| e.to_string())
+                });
+            let sent = tx.send(crate::app::BatchRow {
+                file,
+                verdict,
+                trust_name: String::new(),
+            });
+            ctx.request_repaint();
+            if sent.is_err() {
+                return;
+            }
+        }
+    });
+}
+
 fn run_verify(app: &mut App) {
     let (Some(file), Some(sig_path)) = (app.sign.verify_file.clone(), app.sign.verify_sig.clone())
     else {
@@ -446,72 +699,77 @@ fn apply_verdict(app: &mut App, sig: &[u8], message: &[u8]) {
     // the verdict says which one the signature carries.
     match signing::verify_detached_any_namespace(sig, message) {
         Ok(verdict) => {
-            let fingerprint = signing::fingerprint(&verdict.signer_wire).ok();
-            let matched = app
-                .signers
-                .matching(&verdict.signer_wire)
-                .map(|s| (s.id.clone(), s.name.clone()));
-            // A trusted signer's own allowed_signers restrictions (namespace,
-            // validity window, touch) can still refuse a valid signature.
-            let refused = app
-                .signers
-                .matching(&verdict.signer_wire)
-                .and_then(|s| s.refusal(&verdict).map(|why| (s.name.clone(), why)));
-            let own_label = app
-                .signing_store
-                .entries()
-                .iter()
-                .find(|e| e.public_wire().as_deref() == Some(verdict.signer_wire.as_slice()))
-                .map(|e| e.label.clone());
-            // An untouched security-key signature passes only for a trusted
-            // signer whose entry says no-touch-required.
-            let accepted_untouched = verdict.only_missing_touch()
-                && app
-                    .signers
-                    .matching(&verdict.signer_wire)
-                    .is_some_and(|s| s.accepts(&verdict));
-            let trust = if !verdict.valid && !accepted_untouched {
-                Trust::Invalid(
-                    verdict
-                        .reason
-                        .clone()
-                        .unwrap_or_else(|| "did not verify".to_owned()),
-                )
-            } else if let Some((name, why)) = refused {
-                Trust::Refused(name, why)
-            } else if !app.sign.verify_expect.is_empty() {
-                match &matched {
-                    Some((id, name)) if app.sign.verify_expect.contains(id) => {
-                        Trust::Known(name.clone())
-                    }
-                    Some((_, name)) => Trust::Unexpected(name.clone()),
-                    None => Trust::Unexpected(
-                        own_label
-                            .clone()
-                            .map(|l| format!("{l} (your key)"))
-                            .unwrap_or_else(|| "an unknown key".to_owned()),
-                    ),
-                }
-            } else if let Some(label) = &own_label {
-                Trust::Known(format!("{label} (your key)"))
-            } else if let Some((_, name)) = &matched {
-                Trust::Known(name.clone())
-            } else {
-                Trust::ValidUnknown(verdict.signer_wire.clone())
-            };
+            let outcome = outcome_for(app, &verdict);
             app.sign.trust_name.clear();
-            app.sign.verify_result = Some(VerifyOutcome {
-                trust,
-                key_type: verdict.key_type,
-                fingerprint,
-                namespace: verdict.namespace,
-            });
+            app.sign.verify_result = Some(outcome);
             app.status = None;
         }
         Err(e) => {
             app.sign.verify_result = None;
             app.status = Some(e.to_string());
         }
+    }
+}
+
+/// What a cryptographic verdict means here: who signed, and whether they are
+/// trusted, expected, or refused by their own restrictions.
+fn outcome_for(app: &App, verdict: &signing::Verdict) -> VerifyOutcome {
+    let fingerprint = signing::fingerprint(&verdict.signer_wire).ok();
+    let matched = app
+        .signers
+        .matching(&verdict.signer_wire)
+        .map(|s| (s.id.clone(), s.name.clone()));
+    // A trusted signer's own allowed_signers restrictions (namespace,
+    // validity window, touch) can still refuse a valid signature.
+    let refused = app
+        .signers
+        .matching(&verdict.signer_wire)
+        .and_then(|s| s.refusal(verdict).map(|why| (s.name.clone(), why)));
+    let own_label = app
+        .signing_store
+        .entries()
+        .iter()
+        .find(|e| e.public_wire().as_deref() == Some(verdict.signer_wire.as_slice()))
+        .map(|e| e.label.clone());
+    // An untouched security-key signature passes only for a trusted
+    // signer whose entry says no-touch-required.
+    let accepted_untouched = verdict.only_missing_touch()
+        && app
+            .signers
+            .matching(&verdict.signer_wire)
+            .is_some_and(|s| s.accepts(verdict));
+    let trust = if !verdict.valid && !accepted_untouched {
+        Trust::Invalid(
+            verdict
+                .reason
+                .clone()
+                .unwrap_or_else(|| "did not verify".to_owned()),
+        )
+    } else if let Some((name, why)) = refused {
+        Trust::Refused(name, why)
+    } else if !app.sign.verify_expect.is_empty() {
+        match &matched {
+            Some((id, name)) if app.sign.verify_expect.contains(id) => Trust::Known(name.clone()),
+            Some((_, name)) => Trust::Unexpected(name.clone()),
+            None => Trust::Unexpected(
+                own_label
+                    .clone()
+                    .map(|l| format!("{l} (your key)"))
+                    .unwrap_or_else(|| "an unknown key".to_owned()),
+            ),
+        }
+    } else if let Some(label) = &own_label {
+        Trust::Known(format!("{label} (your key)"))
+    } else if let Some((_, name)) = &matched {
+        Trust::Known(name.clone())
+    } else {
+        Trust::ValidUnknown(verdict.signer_wire.clone())
+    };
+    VerifyOutcome {
+        trust,
+        key_type: verdict.key_type.clone(),
+        fingerprint,
+        namespace: verdict.namespace.clone(),
     }
 }
 

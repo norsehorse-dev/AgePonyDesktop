@@ -305,6 +305,54 @@ pub fn encrypt_bytes_to_file_hiding(
     )
 }
 
+/// Encrypt a plaintext read from `reader`, `total` bytes long, to `output`:
+/// [`encrypt_file`] for something that is not a file on disk (a folder
+/// streamed as an archive). With `hide_name`, as [`encrypt_file_hiding`].
+///
+/// # Errors
+///
+/// As [`encrypt_file`] and [`encrypt_file_hiding`].
+pub fn encrypt_stream(
+    reader: &mut dyn Read,
+    total: u64,
+    output: &Path,
+    to: To<'_>,
+    armor: bool,
+    hide_name: Option<&str>,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    if let Some(real_name) = hide_name {
+        return encrypt_reader_hiding(reader, total, output, to, armor, real_name, on_progress);
+    }
+    let encryptor = match to {
+        To::Recipients(rs) => {
+            if rs.is_empty() {
+                return Err(CoreError::NoRecipients);
+            }
+            let pq = rs.iter().filter(|r| r.kind.is_post_quantum()).count();
+            if pq != 0 && pq != rs.len() {
+                return Err(CoreError::MixedPostQuantum);
+            }
+            age::Encryptor::with_recipients(rs.iter().map(|r| r.recipient.as_ref() as _))?
+        }
+        To::Passphrase(p) => crate::passphrase::encryptor(p)?,
+    };
+    let (guard, sink) = TempOut::create(output)?;
+    let mut reader = reader;
+    if armor {
+        let armored = ArmoredWriter::wrap_output(sink, Format::AsciiArmor)?;
+        let armored = pump(encryptor, armored, &mut reader, total, on_progress)?;
+        let mut sink = armored.finish()?;
+        sink.flush()?;
+        sink.sync_all().map_err(io_at(output))?;
+    } else {
+        let mut sink = pump(encryptor, sink, &mut reader, total, on_progress)?;
+        sink.flush()?;
+        sink.sync_all().map_err(io_at(output))?;
+    }
+    guard.commit()
+}
+
 /// A reader that reports progress and turns a cancel into an I/O error, for
 /// writers that only see a `Read`.
 struct Counted<'a, 'p> {

@@ -353,6 +353,13 @@ fn migration_section(app: &mut App, ui: &mut egui::Ui) {
             if theme::secondary_button(ui, "Choose files…").clicked() {
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
                     app.migrate.files = files;
+                    app.migrate.root = None;
+                    app.migrate.found = None;
+                }
+            }
+            if theme::secondary_button(ui, "Choose a folder…").clicked() {
+                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                    choose_migration_folder(app, dir);
                 }
             }
             ui.weak(match app.migrate.files.len() {
@@ -392,9 +399,29 @@ fn migration_section(app: &mut App, ui: &mut egui::Ui) {
             && app.migrate.target_id.is_some()
             && !app.migrate.files.is_empty()
             && app.migrate.dest.is_some();
-        if theme::primary_button_enabled(ui, "Upgrade", can).clicked() {
-            start_migration(app, ui.ctx().clone());
+        if let Some(found) = &app.migrate.found {
+            ui.weak(found);
         }
+        ui.horizontal(|ui| {
+            if theme::primary_button_enabled(ui, "Upgrade", can).clicked() {
+                start_migration(app, ui.ctx().clone());
+            }
+            // After a run: the files that failed, ready for another try with
+            // a different passphrase.
+            let failed: Vec<std::path::PathBuf> = app
+                .migrate
+                .job
+                .as_ref()
+                .filter(|j| j.finished)
+                .map(|j| j.failed.iter().map(|(p, _)| p.clone()).collect())
+                .unwrap_or_default();
+            if !failed.is_empty() && theme::secondary_button(ui, "Retry failed").clicked() {
+                app.migrate.files = failed;
+                app.migrate.found = None;
+                app.migrate.job = None;
+                start_migration(app, ui.ctx().clone());
+            }
+        });
 
         // Live results.
         if let Some(job) = &app.migrate.job {
@@ -411,6 +438,9 @@ fn migration_section(app: &mut App, ui: &mut egui::Ui) {
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 ui.colored_label(theme::ACCENT, format!("✓ {name}"));
+                if let Some(note) = &outcome.note {
+                    ui.weak(note);
+                }
             }
             for (input, why) in &job.failed {
                 let name = input
@@ -492,9 +522,44 @@ fn start_migration(app: &mut App, ctx: egui::Context) {
             identity_files,
             passphrase,
             dest_dir,
+            root: app.migrate.root.clone(),
         },
         repaint,
     ));
+}
+
+/// Pick up every age file under `dir`, subfolders included, for the upgrade.
+fn choose_migration_folder(app: &mut App, dir: std::path::PathBuf) {
+    match agepony_core::folder::batch_files(&dir) {
+        Ok((files, truncated)) => {
+            let total = files.len();
+            let age: Vec<std::path::PathBuf> = files
+                .into_iter()
+                .map(|(path, _)| path)
+                .filter(|p| agepony_core::decrypt::looks_like_age_file(p))
+                .collect();
+            let other = total - age.len();
+            let mut found = match age.len() {
+                0 => "No age files in that folder.".to_owned(),
+                1 => "1 age file found.".to_owned(),
+                n => format!("{n} age files found."),
+            };
+            if other > 0 {
+                found.push_str(&format!(" {other} other files are left alone."));
+            }
+            if truncated {
+                found.push_str(&format!(
+                    " The folder holds more than one run takes ({} files); run again on \
+                     the subfolders that were not reached.",
+                    agepony_core::folder::MAX_BATCH_FILES
+                ));
+            }
+            app.migrate.files = age;
+            app.migrate.root = Some(dir);
+            app.migrate.found = Some(found);
+        }
+        Err(e) => app.status = Some(e.to_string()),
+    }
 }
 
 /// One sibling app: name, what it does, where it runs, where it lives, and the

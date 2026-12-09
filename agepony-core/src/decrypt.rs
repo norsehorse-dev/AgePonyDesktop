@@ -180,10 +180,32 @@ fn open_capped<'a, R: Read + 'a>(input: R) -> Result<age::Decryptor<impl Read + 
         inner: input,
         left: std::rc::Rc::clone(&left),
     };
-    let decryptor =
-        age::Decryptor::new_buffered(ArmoredReader::new(BufReader::with_capacity(CHUNK, capped)));
+    // Whitespace before an armored file is allowed (age accepts it, and a
+    // pasted or mailed file often has some). A binary age file starts with
+    // its version line, never with whitespace, so skipping it is safe there.
+    let mut buffered = BufReader::with_capacity(CHUNK, capped);
+    skip_leading_whitespace(&mut buffered)?;
+    let decryptor = age::Decryptor::new_buffered(ArmoredReader::new(buffered));
     left.set(None);
     Ok(decryptor?)
+}
+
+fn skip_leading_whitespace(reader: &mut impl std::io::BufRead) -> Result<()> {
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(());
+        }
+        let skip = buf
+            .iter()
+            .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+            .count();
+        let all = skip == buf.len();
+        reader.consume(skip);
+        if !all {
+            return Ok(());
+        }
+    }
 }
 
 /// Captures the file key and header stanzas from whichever identity opens the
@@ -557,6 +579,21 @@ pub fn decrypt_bytes_checked(
     ciphertext: &[u8],
     with: With<'_>,
 ) -> Result<(zeroize::Zeroizing<Vec<u8>>, SignatureCheck)> {
+    let (plaintext, got) = decrypt_bytes_named(ciphertext, with)?;
+    Ok((plaintext, got.signature))
+}
+
+/// [`decrypt_bytes_checked`], also reporting the name the file carried inside
+/// ("Hide file name"). The re-encrypting batch uses it so a hidden name
+/// survives the upgrade.
+///
+/// # Errors
+///
+/// As [`decrypt_bytes`].
+pub fn decrypt_bytes_named(
+    ciphertext: &[u8],
+    with: With<'_>,
+) -> Result<(zeroize::Zeroizing<Vec<u8>>, Decrypted)> {
     let decryptor = open_capped(ciphertext)?;
     let got = std::cell::RefCell::new(None);
     let mut reader = open_payload(decryptor, with, &got)?;
@@ -565,23 +602,42 @@ pub fn decrypt_bytes_checked(
 
     let digests = crate::signing::MessageDigests::of(&out);
     let got = got.into_inner();
-    let check = check_stanza(got.as_ref(), &digests)?;
-    if check.is_signed() || stanza_name(got.as_ref()) != HiddenName::None {
-        return Ok((out, check));
+    let signature = check_stanza(got.as_ref(), &digests)?;
+    let name = stanza_name(got.as_ref());
+    if signature.is_signed() || name != HiddenName::None {
+        return Ok((out, Decrypted { signature, name }));
     }
     if let Some(parsed) = crate::archive::signed_bundle::parse(&out) {
-        let check = parsed.check();
-        return Ok((zeroize::Zeroizing::new(parsed.payload), check));
+        let signature = parsed.check();
+        let name = match &signature {
+            SignatureCheck::Checked {
+                format: SignedFormat::BundleV1 { name } | SignedFormat::BundleV2 { name },
+                ..
+            } => HiddenName::Found(crate::naming::safe_file_name(name, "file")),
+            _ => HiddenName::None,
+        };
+        return Ok((
+            zeroize::Zeroizing::new(parsed.payload),
+            Decrypted { signature, name },
+        ));
     }
-    // A passphrase file that hides its name, pasted as armored text: show the
-    // file, not its wrapper.
+    // A passphrase file that hides its name: the file, not its wrapper.
     if let Some(parsed) = crate::archive::named_bundle::parse(&out)? {
         return Ok((
             zeroize::Zeroizing::new(parsed.payload),
-            SignatureCheck::Unsigned,
+            Decrypted {
+                signature: SignatureCheck::Unsigned,
+                name: HiddenName::Found(crate::naming::safe_file_name(&parsed.name, "file")),
+            },
         ));
     }
-    Ok((out, SignatureCheck::Unsigned))
+    Ok((
+        out,
+        Decrypted {
+            signature: SignatureCheck::Unsigned,
+            name: HiddenName::None,
+        },
+    ))
 }
 
 /// The conventional output path for decrypting `input`: strip a trailing

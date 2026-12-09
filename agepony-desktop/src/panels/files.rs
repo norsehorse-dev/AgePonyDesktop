@@ -24,12 +24,18 @@ pub fn add_paths(app: &mut App, paths: Vec<PathBuf>) -> usize {
         if app.files.queue.iter().any(|q| q.path == path) {
             continue;
         }
-        let action = if agepony_core::decrypt::looks_like_age_file(&path) {
+        // A folder is always something to encrypt, whole.
+        let is_dir = path.is_dir();
+        let action = if !is_dir && agepony_core::decrypt::looks_like_age_file(&path) {
             FileAction::Open
         } else {
             FileAction::Seal
         };
-        let size = std::fs::metadata(&path).ok().map(|m| m.len());
+        let size = if is_dir {
+            None
+        } else {
+            std::fs::metadata(&path).ok().map(|m| m.len())
+        };
         app.files.queue.push(QueuedFile {
             path,
             action,
@@ -84,6 +90,7 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
     let mut want_cancel = false;
     let mut want_clear = false;
     let mut want_choose = false;
+    let mut want_folder = false;
 
     let title = if sealing { "Encrypt" } else { "Decrypt" };
     theme::screen_head(ui, title, &subtitle, |ui| {
@@ -100,6 +107,9 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
             }
             if theme::secondary_button(ui, "Choose files…").clicked() {
                 want_choose = true;
+            }
+            if sealing && theme::secondary_button(ui, "Choose a folder…").clicked() {
+                want_folder = true;
             }
         }
     });
@@ -120,6 +130,9 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
     }
     if want_choose {
         app.choose_files();
+    }
+    if want_folder {
+        app.choose_folder();
     }
     if want_run {
         let ctx = ui.ctx().clone();
@@ -241,7 +254,10 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
         .then(|| app.files.outer_name.trim().to_owned());
 
     // Bundling only applies to more than one file; with one it is a plain seal.
-    let job = if app.files.bundle && inputs.len() > 1 {
+    // A folder is already an archive of its own, so a queue with one in it
+    // seals each row by itself.
+    let any_folder = inputs.iter().any(|p| p.is_dir());
+    let job = if app.files.bundle && inputs.len() > 1 && !any_folder {
         let dir = inputs
             .first()
             .and_then(|p| p.parent())
@@ -326,7 +342,11 @@ fn run_open(app: &mut App, ctx: &egui::Context) {
     };
     app.status = None;
     app.files.open_job = Some(tasks::spawn(
-        tasks::Job::Decrypt { inputs, unlock },
+        tasks::Job::Decrypt {
+            inputs,
+            unlock,
+            unpack: app.files.unpack,
+        },
         repaint,
     ));
 }
@@ -556,6 +576,13 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
         }
+        ui.add_space(theme::space::SM);
+        ui.checkbox(&mut app.files.unpack, "Unpack folders")
+            .on_hover_text(
+                "When a decrypted file is a folder archive, put its files in a new folder \
+                 next to it. Nothing that is already there is replaced. Turn this off to \
+                 keep the archive as one .tar file.",
+            );
     });
 }
 
@@ -687,6 +714,14 @@ fn row_presentation(
 fn pending_detail(row: &QueuedFile, hiding: bool) -> String {
     let target = match row.action {
         FileAction::Seal if hiding => "a file with its name hidden".to_owned(),
+        FileAction::Seal if row.path.is_dir() => {
+            let mut n = row.path.file_name().map_or_else(
+                || row.path.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            );
+            n.push_str(".tar.age");
+            return format!("folder → {n}");
+        }
         FileAction::Seal => {
             let mut n = row.path.file_name().map_or_else(
                 || row.path.display().to_string(),

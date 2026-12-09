@@ -16,6 +16,7 @@
 //! - [`encrypt`] / [`decrypt`] — streaming file operations with progress
 //! - [`pq`] — the standardised `mlkem768x25519` recipient (Phase 4)
 //! - [`piv`] — the `piv-p256` (`age1yubikey1…`) recipient
+//! - [`folder`] — encrypting a whole folder and unpacking one
 //! - [`naming`] — "Hide file name": the name stanza and the name rules
 //! - [`tagv2`] — tag recipients (`age1tag1…`, `age1tagpq1…`) as age 1.4 writes them
 //! - [`lock`] — the app lock and duress PIN
@@ -42,6 +43,7 @@ pub mod clock;
 pub mod decrypt;
 pub mod encrypt;
 pub mod error;
+pub mod folder;
 pub mod identity;
 pub mod lock;
 pub mod migrate;

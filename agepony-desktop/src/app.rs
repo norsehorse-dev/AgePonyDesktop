@@ -173,6 +173,8 @@ pub struct FilesState {
     pub hide_name: bool,
     /// The outer name to use while `hide_name` is on. Blank means random.
     pub outer_name: String,
+    /// Unpack a decrypted folder archive into a folder. Remembered.
+    pub unpack: bool,
     /// Sign while sealing with this signing key (3.0.0).
     pub sign_key_id: Option<String>,
     /// Unlocks that signing key, if it is protected.
@@ -380,6 +382,31 @@ pub struct VerifyOutcome {
     pub namespace: String,
 }
 
+/// One file of a batch verify.
+pub struct BatchRow {
+    /// The file that was checked.
+    pub file: PathBuf,
+    /// The cryptographic verdict, or why there is none.
+    pub verdict: Result<agepony_core::signing::Verdict, String>,
+    /// The name being typed to trust an unknown signer from this row.
+    pub trust_name: String,
+}
+
+/// A batch verify: files checked against the `.sig` beside each of them.
+#[derive(Default)]
+pub struct BatchVerify {
+    /// Results arriving from the worker.
+    pub rx: Option<std::sync::mpsc::Receiver<BatchRow>>,
+    /// How many pairs the run was given.
+    pub total: usize,
+    /// Rows finished so far, in order.
+    pub rows: Vec<BatchRow>,
+    /// Files that had no `.sig` beside them.
+    pub alone: Vec<PathBuf>,
+    /// A line about the pick (a folder that was cut short).
+    pub note: Option<String>,
+}
+
 /// Everything the Sign screen remembers between frames.
 #[derive(Default)]
 pub struct SignState {
@@ -414,6 +441,10 @@ pub struct SignState {
     pub trust_name: String,
     /// Verify pasted text instead of files (issue #4).
     pub verify_text_mode: bool,
+    /// Verify many files against their `.sig` files at once.
+    pub verify_many: bool,
+    /// The running or finished batch verify.
+    pub batch: BatchVerify,
     /// The text whose signature is being verified in text mode.
     pub verify_text: String,
     /// The pasted armored signature to verify in text mode.
@@ -439,6 +470,10 @@ pub struct MigrateState {
     pub target_id: Option<String>,
     /// The `.age` files to migrate.
     pub files: Vec<PathBuf>,
+    /// The folder they were found under, when a folder was picked.
+    pub root: Option<PathBuf>,
+    /// What the last folder pick found, for the line under the buttons.
+    pub found: Option<String>,
     /// The destination folder for the re-encrypted copies.
     pub dest: Option<PathBuf>,
     /// A shared passphrase for any passphrase-encrypted inputs.
@@ -609,6 +644,10 @@ struct Prefs {
     /// Hide file name on the Files screen (3.0.0). Off by default.
     #[serde(default)]
     hide_name: bool,
+    /// Leave a decrypted folder archive as one `.tar` (3.0.0). Stored as the
+    /// negative so the default, unpacking, needs no migration.
+    #[serde(default)]
+    keep_tar: bool,
     decrypt_source: DecryptSource,
     show_qr: bool,
     #[serde(default)]
@@ -843,6 +882,7 @@ impl App {
             files: FilesState {
                 armor: prefs.armor,
                 hide_name: prefs.hide_name,
+                unpack: !prefs.keep_tar,
                 source: prefs.decrypt_source,
                 ..FilesState::default()
             },
@@ -1221,6 +1261,18 @@ impl App {
         }
     }
 
+    /// A folder to encrypt whole, as one archive.
+    pub(crate) fn choose_folder(&mut self) {
+        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+            self.tab = Tab::Age;
+            self.age_tab = AgeTab::Files;
+            let added = crate::panels::files::add_paths(self, vec![dir]);
+            if added > 0 {
+                self.status = None;
+            }
+        }
+    }
+
     /// Escape: back out of whatever is open, innermost first.
     fn escape(&mut self) {
         let mut cancelled = false;
@@ -1326,6 +1378,7 @@ impl eframe::App for App {
                 tab: self.tab,
                 armor: self.files.armor,
                 hide_name: self.files.hide_name,
+                keep_tar: !self.files.unpack,
                 decrypt_source: self.files.source,
                 show_qr: self.identities.show_qr,
                 theme: self.theme,

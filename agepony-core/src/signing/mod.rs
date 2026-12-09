@@ -367,6 +367,49 @@ pub fn verify_detached_any_namespace(signature: &[u8], message: &[u8]) -> Result
     verify_detached(signature, message, &namespace)
 }
 
+/// [`verify_detached_any_namespace`] for a file on disk, hashed as a stream so
+/// a large file is never held in memory. What the batch verify runs per file.
+///
+/// # Errors
+///
+/// I/O reading `file`, or [`CoreError::InvalidSignature`] for a malformed
+/// signature.
+pub fn verify_file_any_namespace(file: &std::path::Path, signature: &[u8]) -> Result<Verdict> {
+    use std::io::Read as _;
+    let mut reader = std::io::BufReader::with_capacity(
+        crate::CHUNK,
+        std::fs::File::open(file).map_err(crate::error::io_at(file))?,
+    );
+    let mut digests = DigestWriter::new();
+    let mut buf = vec![0_u8; crate::CHUNK];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        digests.update(buf.get(..n).unwrap_or_default());
+    }
+    let digests = digests.finish();
+    let first = verify_digests(signature, &digests, NAMESPACE)?;
+    if first.valid || first.namespace == NAMESPACE {
+        return Ok(first);
+    }
+    if first.namespace == stanza::NAMESPACE_V2
+        || first.namespace == crate::archive::signed_bundle::NAMESPACE_V2
+    {
+        return Ok(Verdict {
+            reason: Some(
+                "this signature was made for the inside of an encrypted AgePony file, \
+                 not for a file on its own"
+                    .to_owned(),
+            ),
+            ..first
+        });
+    }
+    let namespace = first.namespace;
+    verify_digests(signature, &digests, &namespace)
+}
+
 /// The OpenSSH-style SHA256 fingerprint of a public-key wire blob, rendered as
 /// `ssh-keygen -lf` prints it (`SHA256:` + unpadded base64). Matches Android's
 /// `StoredSigner.sshFingerprint` byte for byte.

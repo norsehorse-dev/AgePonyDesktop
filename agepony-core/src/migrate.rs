@@ -58,6 +58,65 @@ pub fn reencrypt(
     )
 }
 
+/// Re-encrypt one age file's bytes to `target` and write the result to
+/// `output`, which must not exist yet.
+///
+/// Unlike [`reencrypt`], a file that hides its name keeps it: the name read
+/// from the old file (a name stanza, or a passphrase file's named bundle) is
+/// sealed into the new one, which is written to a key recipient and so carries
+/// it as a name stanza. A signature is not carried over: it covered the old
+/// file's recipients, and only the signer can make a new one.
+///
+/// Returns whether the old file carried a signature that the new one lacks.
+///
+/// # Errors
+///
+/// As [`reencrypt`], or I/O writing `output`.
+pub fn reencrypt_to_file(
+    ciphertext: &[u8],
+    identities: &[Box<dyn age::Identity + Send + Sync>],
+    passphrase: Option<&SecretString>,
+    target: &Parsed,
+    output: &std::path::Path,
+) -> Result<bool> {
+    use crate::decrypt::{HiddenName, decrypt_bytes_named};
+    let armored = looks_armored(ciphertext);
+    let by_identity = if identities.is_empty() {
+        Err(crate::CoreError::NoIdentities)
+    } else {
+        decrypt_bytes_named(ciphertext, With::Identities(identities))
+    };
+    let (plaintext, got) = match by_identity {
+        Ok(p) => p,
+        Err(first_err) => {
+            let Some(pass) = passphrase else {
+                return Err(first_err);
+            };
+            decrypt_bytes_named(ciphertext, With::Passphrase(pass.clone()))?
+        }
+    };
+    let to = crate::encrypt::To::Recipients(std::slice::from_ref(target));
+    let mut never_cancel = |_| true;
+    match &got.name {
+        HiddenName::Found(name) => crate::encrypt::encrypt_bytes_to_file_hiding(
+            &plaintext,
+            output,
+            to,
+            armored,
+            name,
+            &mut never_cancel,
+        )?,
+        _ => crate::encrypt::encrypt_bytes_to_file(
+            &plaintext,
+            output,
+            to,
+            armored,
+            &mut never_cancel,
+        )?,
+    }
+    Ok(got.signature.is_signed())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -132,5 +191,53 @@ mod tests {
         let ids: Vec<Box<dyn age::Identity + Send + Sync>> = vec![Box::new(classic)];
         let migrated = reencrypt(&ct, &ids, None, &pq_recipient).unwrap();
         assert!(looks_armored(&migrated), "armored input must stay armored");
+    }
+
+    #[test]
+    fn a_hidden_name_survives_the_upgrade() {
+        use crate::decrypt::{HiddenName, With, decrypt_file_named};
+        let dir = std::env::temp_dir().join("agepony-migrate-hidden");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (pq_id, target) = pq_recipient();
+        let pq_ids: Vec<Box<dyn age::Identity + Send + Sync>> = vec![Box::new(pq_id)];
+
+        let input = dir.join("diary.txt");
+        std::fs::write(&input, b"dear diary").unwrap();
+        let old = dir.join("0a0b0c.age");
+        let pass = SecretString::from("old passphrase".to_owned());
+        crate::encrypt::encrypt_file_hiding(
+            &input,
+            &old,
+            To::Passphrase(pass.clone()),
+            false,
+            "diary.txt",
+            &mut |_| true,
+        )
+        .unwrap();
+
+        let upgraded = dir.join("upgraded.age");
+        let was_signed = reencrypt_to_file(
+            &std::fs::read(&old).unwrap(),
+            &[],
+            Some(&pass),
+            &target,
+            &upgraded,
+        )
+        .unwrap();
+        assert!(!was_signed);
+
+        let out = dir.join("out");
+        let got =
+            decrypt_file_named(&upgraded, &out, With::Identities(&pq_ids), &mut |_| true).unwrap();
+        assert_eq!(got.name, HiddenName::Found("diary.txt".to_owned()));
+        assert_eq!(std::fs::read(&out).unwrap(), b"dear diary");
+
+        let nothing = dir.join("nothing.age");
+        assert!(
+            reencrypt_to_file(&std::fs::read(&old).unwrap(), &[], None, &target, &nothing).is_err()
+        );
+        assert!(!nothing.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

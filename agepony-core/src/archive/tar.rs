@@ -225,6 +225,428 @@ fn tar_err(msg: &str) -> CoreError {
     CoreError::Signing(format!("tar: {msg}"))
 }
 
+// ------------------------------------------------- folder archives (5.3.0) ---
+//
+// Paths and directories, under the rules both phones follow since 5.3.0:
+//
+// - a path of 100 bytes or less goes in the `name` field alone, as before;
+// - a longer path is split at a `/` into `prefix` (155 bytes at most) and
+//   `name` (100 at most), at the last `/` where both halves fit;
+// - a path that cannot be split that way gets a pax extended header (typeflag
+//   `x`, one `path` record) ahead of its entry, whose own header carries the
+//   last path component cut to fit;
+// - a directory is its own entry: typeflag `5`, path ending in `/`, size 0,
+//   mode 0755.
+//
+// The strict reader above ([`parse_header`], [`extract`]) is untouched: the
+// wrappers (signed bundle, named bundle) and the flat multi-file bundle keep
+// using it. Folder archives are read by [`for_each_path_entry`], which also
+// takes archives made by tar on a computer (prefix paths, pax `path` and
+// `size` records, GNU long names). Neither reader accepts links or devices,
+// and neither decides where an entry may be written: [`components`] does.
+
+const PREFIX_MAX: usize = 155;
+const MODE_0755: u64 = 0o755;
+const PAX_HEADER_NAME: &str = "PaxHeader";
+/// Longest pax or GNU long-name block the path reader holds in memory.
+const MAX_EXTENSION_BYTES: u64 = 1 << 20;
+
+/// `path` with exactly one trailing `/`.
+fn directory_path(path: &str) -> String {
+    format!("{}/", path.trim_end_matches('/'))
+}
+
+/// Where to cut a path longer than the name field: the index of the last `/`
+/// that leaves at most 155 bytes before it and between 1 and 100 after it.
+fn prefix_split(path: &[u8]) -> Option<usize> {
+    let start = PREFIX_MAX.min(path.len().checked_sub(2)?);
+    (1..=start)
+        .rev()
+        .find(|&i| path.get(i) == Some(&b'/') && path.len() - i - 1 <= NAME_MAX)
+}
+
+/// One pax record: `<length> <key>=<value>\n`, where length counts the whole
+/// record, its own digits included.
+fn pax_record(key: &str, value: &str) -> Vec<u8> {
+    let body = format!(" {key}={value}\n").into_bytes();
+    let mut length = body.len() + 1;
+    while length.to_string().len() + body.len() != length {
+        length = length.to_string().len() + body.len();
+    }
+    let mut out = length.to_string().into_bytes();
+    out.extend_from_slice(&body);
+    out
+}
+
+/// The name an entry's own header carries when its real path travels in a pax
+/// record: the last path component, cut to fit on a character boundary.
+fn short_name(path: &str, directory: bool) -> Vec<u8> {
+    let trimmed = path.trim_end_matches('/');
+    let leaf = trimmed
+        .rsplit('/')
+        .next()
+        .filter(|l| !l.is_empty())
+        .unwrap_or("entry");
+    let room = if directory { NAME_MAX - 1 } else { NAME_MAX };
+    let mut end = leaf.len().min(room);
+    while end > 0 && !leaf.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bytes = leaf.as_bytes().get(..end).unwrap_or_default().to_vec();
+    if directory {
+        bytes.push(b'/');
+    }
+    bytes
+}
+
+fn header_block(
+    name: &[u8],
+    prefix: Option<&[u8]>,
+    size: u64,
+    typeflag: u8,
+) -> Result<[u8; BLOCK]> {
+    if name.len() > NAME_MAX {
+        return Err(tar_err("name too long for USTAR (max 100)"));
+    }
+    if size > MAX_ENTRY_SIZE {
+        return Err(tar_err("entry is too large for USTAR"));
+    }
+    let mut h = [0_u8; BLOCK];
+    h.get_mut(..name.len())
+        .ok_or_else(|| tar_err("name overflow"))?
+        .copy_from_slice(name);
+    let mode = if typeflag == b'5' {
+        MODE_0755
+    } else {
+        MODE_0644
+    };
+    write_octal(&mut h, 100, 8, mode)?;
+    write_octal(&mut h, 108, 8, 0)?;
+    write_octal(&mut h, 116, 8, 0)?;
+    write_octal(&mut h, 124, 12, size)?;
+    write_octal(&mut h, 136, 12, 0)?;
+    for i in 148..156 {
+        set(&mut h, i, b' ')?;
+    }
+    set(&mut h, 156, typeflag)?;
+    for (i, &b) in b"ustar".iter().enumerate() {
+        set(&mut h, 257 + i, b)?;
+    }
+    set(&mut h, 263, b'0')?;
+    set(&mut h, 264, b'0')?;
+    if let Some(prefix) = prefix {
+        h.get_mut(345..345 + prefix.len())
+            .ok_or_else(|| tar_err("prefix overflow"))?
+            .copy_from_slice(prefix);
+    }
+    write_checksum(&mut h)?;
+    Ok(h)
+}
+
+/// Everything that goes ahead of an entry's data: one header block, or for a
+/// path that fits neither the name field nor a prefix split, a pax header, its
+/// record and then the header. A directory's `path` gets its trailing `/`.
+///
+/// # Errors
+///
+/// An empty path, or an entry too large for a tar entry.
+pub fn path_headers(path: &str, size: u64, directory: bool) -> Result<Vec<u8>> {
+    let owned;
+    let path = if directory {
+        owned = directory_path(path);
+        owned.as_str()
+    } else {
+        path
+    };
+    let bytes = path.as_bytes();
+    if bytes.is_empty() || path == "/" {
+        return Err(tar_err("entry has an empty name"));
+    }
+    let typeflag = if directory { b'5' } else { b'0' };
+    if bytes.len() <= NAME_MAX {
+        return Ok(header_block(bytes, None, size, typeflag)?.to_vec());
+    }
+    if let Some(split) = prefix_split(bytes) {
+        let (prefix, rest) = bytes.split_at(split);
+        let name = rest.get(1..).unwrap_or_default();
+        return Ok(header_block(name, Some(prefix), size, typeflag)?.to_vec());
+    }
+    let record = pax_record("path", path);
+    let mut out =
+        header_block(PAX_HEADER_NAME.as_bytes(), None, record.len() as u64, b'x')?.to_vec();
+    out.extend_from_slice(&record);
+    out.extend(std::iter::repeat_n(0_u8, padding(record.len() as u64)));
+    out.extend_from_slice(&header_block(
+        &short_name(path, directory),
+        None,
+        size,
+        typeflag,
+    )?);
+    Ok(out)
+}
+
+/// One entry of a folder archive, with its path as the archive states it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathEntry {
+    /// The path, `/`-separated; a directory's ends in `/`.
+    pub path: String,
+    /// Whether it is a directory.
+    pub is_directory: bool,
+    /// The file's size; 0 for a directory.
+    pub size: u64,
+}
+
+fn read_block(input: &mut dyn std::io::Read, block: &mut [u8]) -> Result<usize> {
+    let mut filled = 0;
+    while filled < block.len() {
+        let n = input.read(block.get_mut(filled..).unwrap_or_default())?;
+        if n == 0 {
+            break;
+        }
+        filled += n;
+    }
+    Ok(filled)
+}
+
+fn skip_bytes(input: &mut dyn std::io::Read, count: u64) -> Result<()> {
+    let copied = std::io::copy(&mut std::io::Read::take(input, count), &mut std::io::sink())?;
+    if copied < count {
+        return Err(tar_err("truncated tar: an entry ended early"));
+    }
+    Ok(())
+}
+
+fn read_extension(input: &mut dyn std::io::Read, size: u64) -> Result<Vec<u8>> {
+    if size > MAX_EXTENSION_BYTES {
+        return Err(tar_err("an extended header is too large"));
+    }
+    let mut data = vec![0_u8; usize::try_from(size).unwrap_or(0)];
+    if read_block(input, &mut data)? < data.len() {
+        return Err(tar_err("truncated tar: an extended header ended early"));
+    }
+    skip_bytes(input, padding(size) as u64)?;
+    Ok(data)
+}
+
+/// Parse pax records (`<length> <key>=<value>\n`), keeping `path` and `size`.
+fn pax_records(data: &[u8]) -> Result<(Option<String>, Option<u64>)> {
+    let bad = || tar_err("malformed pax record");
+    let (mut path, mut size) = (None, None);
+    let mut pos = 0;
+    while pos < data.len() {
+        if data.get(pos) == Some(&0) {
+            break; // padding inside the declared size
+        }
+        let space = data
+            .get(pos..)
+            .and_then(|rest| rest.iter().position(|&b| b == b' '))
+            .map(|i| pos + i)
+            .ok_or_else(bad)?;
+        if space == pos || space - pos > 9 {
+            return Err(bad());
+        }
+        let length: usize = std::str::from_utf8(data.get(pos..space).unwrap_or_default())
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or_else(bad)?;
+        let end = pos.checked_add(length).ok_or_else(bad)?;
+        if length < space - pos + 3 || end > data.len() || data.get(end - 1) != Some(&b'\n') {
+            return Err(bad());
+        }
+        let record = data.get(space + 1..end - 1).ok_or_else(bad)?;
+        let eq = record.iter().position(|&b| b == b'=').ok_or_else(bad)?;
+        let (key, value) = record.split_at(eq);
+        let value = String::from_utf8_lossy(value.get(1..).unwrap_or_default()).into_owned();
+        match key {
+            b"path" => path = Some(value),
+            b"size" => {
+                size = Some(
+                    value
+                        .parse()
+                        .map_err(|_| tar_err("pax size record is not a number"))?,
+                );
+            }
+            _ => {}
+        }
+        pos = end;
+    }
+    Ok((path, size))
+}
+
+/// The path a header states by itself: `prefix/name` for POSIX ustar, else the
+/// name.
+fn header_path(block: &[u8], name: String) -> String {
+    if block.get(257..263) != Some(b"ustar\0".as_slice()) {
+        return name;
+    }
+    let prefix = read_string(block, 345, PREFIX_MAX);
+    if prefix.is_empty() {
+        name
+    } else {
+        format!("{prefix}/{name}")
+    }
+}
+
+/// Walk a folder archive entry by entry. `handler` receives each entry and a
+/// reader bounded to that entry's bytes (empty for a directory); whatever it
+/// leaves unread is skipped. Links, devices and anything else stop the read.
+///
+/// Paths are not checked here. An archive can name `../x` or `/etc/x`, and
+/// whoever writes entries to disk has to refuse those ([`components`]).
+///
+/// # Errors
+///
+/// A header that is not valid, an entry type that is not a file or a folder,
+/// a truncated archive, I/O, or whatever `handler` returns.
+pub fn for_each_path_entry(
+    input: &mut dyn std::io::Read,
+    handler: &mut dyn FnMut(&PathEntry, &mut dyn std::io::Read) -> Result<()>,
+) -> Result<()> {
+    let mut pending_path: Option<String> = None;
+    let mut pending_size: Option<u64> = None;
+    let mut block = [0_u8; BLOCK];
+    loop {
+        let got = read_block(input, &mut block)?;
+        if got == 0 {
+            break;
+        }
+        if got < BLOCK {
+            return Err(tar_err("truncated tar header"));
+        }
+        if block.iter().all(|&b| b == 0) {
+            break;
+        }
+        verify_checksum(&block)?;
+        let header_name = read_string(&block, 0, NAME_MAX);
+        let header_size = read_octal(&block, 124, 12)?;
+        match block.get(156).copied().unwrap_or(0) {
+            b'x' => {
+                let (path, size) = pax_records(&read_extension(input, header_size)?)?;
+                if path.is_some() {
+                    pending_path = path;
+                }
+                if size.is_some() {
+                    pending_size = size;
+                }
+            }
+            b'g' => {
+                skip_bytes(input, header_size)?;
+                skip_bytes(input, padding(header_size) as u64)?;
+            }
+            b'L' => {
+                let raw = read_extension(input, header_size)?;
+                let end = raw.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+                pending_path =
+                    Some(String::from_utf8_lossy(raw.get(..end).unwrap_or_default()).into_owned());
+            }
+            flag @ (b'0' | 0 | b'5') => {
+                let path = pending_path
+                    .take()
+                    .unwrap_or_else(|| header_path(&block, header_name));
+                let size = pending_size.take().unwrap_or(header_size);
+                if path.is_empty() {
+                    return Err(tar_err("entry has an empty name"));
+                }
+                if flag == b'5' || path.ends_with('/') {
+                    let entry = PathEntry {
+                        path,
+                        is_directory: true,
+                        size: 0,
+                    };
+                    handler(&entry, &mut std::io::empty())?;
+                    // A directory has no data, but skip any a careless writer declared.
+                    skip_bytes(input, size)?;
+                } else {
+                    let entry = PathEntry {
+                        path,
+                        is_directory: false,
+                        size,
+                    };
+                    let mut bounded = std::io::Read::take(&mut *input, size);
+                    handler(&entry, &mut bounded)?;
+                    let left = bounded.limit();
+                    skip_bytes(input, left)?;
+                }
+                skip_bytes(input, padding(size) as u64)?;
+            }
+            _ => {
+                return Err(tar_err(
+                    "the archive holds something that is not a file or a folder (a link or a device)",
+                ));
+            }
+        }
+    }
+    if pending_path.is_some() || pending_size.is_some() {
+        return Err(tar_err("tar ends after an extended header with no entry"));
+    }
+    Ok(())
+}
+
+/// [`for_each_path_entry`] over an archive held in memory, each entry with its
+/// bytes. For tests and small archives.
+///
+/// # Errors
+///
+/// As [`for_each_path_entry`].
+pub fn extract_paths(archive: &[u8]) -> Result<Vec<(PathEntry, Vec<u8>)>> {
+    let mut out = Vec::new();
+    let mut input = archive;
+    for_each_path_entry(&mut input, &mut |entry, data| {
+        let mut bytes = Vec::new();
+        data.read_to_end(&mut bytes)?;
+        out.push((entry.clone(), bytes));
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Whether `first_block` opens an archive [`for_each_path_entry`] can read: a
+/// valid header for a file, a directory, or a pax or GNU long-name block.
+#[must_use]
+pub fn starts_path_archive(first_block: &[u8]) -> bool {
+    let Some(block) = first_block.get(..BLOCK) else {
+        return false;
+    };
+    if block.iter().all(|&b| b == 0) || verify_checksum(block).is_err() {
+        return false;
+    }
+    read_octal(block, 124, 12).is_ok()
+        && matches!(
+            block.get(156).copied(),
+            Some(b'0' | 0 | b'5' | b'x' | b'g' | b'L')
+        )
+}
+
+/// An entry's path as the folder names to create under a destination. Refuses
+/// an absolute path and any `..`, so nothing is ever written outside the
+/// folder being unpacked into. `.` and doubled slashes are dropped.
+///
+/// # Errors
+///
+/// A path that is absolute, climbs with `..`, holds a NUL, or names nothing.
+pub fn components(path: &str) -> Result<Vec<String>> {
+    let refused = || tar_err("the archive holds a path that is not allowed");
+    if path.starts_with('/') || path.starts_with('\\') || path.contains('\0') {
+        return Err(refused());
+    }
+    // A drive letter or a backslash is a path separator on Windows.
+    if cfg!(windows) && (path.contains('\\') || path.as_bytes().get(1) == Some(&b':')) {
+        return Err(refused());
+    }
+    let mut out = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => return Err(refused()),
+            p => out.push(p.to_owned()),
+        }
+    }
+    if out.is_empty() {
+        return Err(refused());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

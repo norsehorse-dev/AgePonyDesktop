@@ -30,6 +30,11 @@ use std::path::Path;
 /// Makes an armored SSHSIG over `message` under `namespace`.
 pub type Signer<'a> = &'a dyn Fn(&[u8], &str) -> Result<String>;
 
+/// Opens the plaintext from its start. Signing reads it twice (once to hash,
+/// once to encrypt), so a signed encrypt takes a way to open it rather than
+/// one reader: a file, or a folder streamed as an archive.
+pub type Opener<'a> = &'a dyn Fn() -> Result<Box<dyn Read + 'a>>;
+
 /// Wrap a fresh file key to every recipient and return it with the header
 /// stanzas. With `hide_name`, an `agepony.com/name` stanza sealing that name
 /// follows the recipients' stanzas ([`crate::naming`]).
@@ -119,9 +124,8 @@ fn prepare(
     Ok((fk, stanzas))
 }
 
-/// SHA-512 of a file, with progress over the first half of the bar.
-fn hash_file(path: &Path, total: u64, on_progress: ProgressFn<'_>) -> Result<[u8; 64]> {
-    let mut reader = BufReader::with_capacity(CHUNK, File::open(path).map_err(io_at(path))?);
+/// SHA-512 of a plaintext, with progress over the first half of the bar.
+fn hash_reader(reader: &mut dyn Read, total: u64, on_progress: ProgressFn<'_>) -> Result<[u8; 64]> {
     let mut hasher = Sha512::new();
     let mut buf = zeroize::Zeroizing::new(vec![0_u8; CHUNK]);
     let mut done = 0_u64;
@@ -180,10 +184,48 @@ pub fn encrypt_file_named(
     on_progress: ProgressFn<'_>,
 ) -> Result<()> {
     let total = fs::metadata(input).map_err(io_at(input))?.len();
-    let sha = hash_file(input, total, on_progress)?;
+    let open = || -> Result<Box<dyn Read>> {
+        Ok(Box::new(BufReader::with_capacity(
+            CHUNK,
+            File::open(input).map_err(io_at(input))?,
+        )))
+    };
+    encrypt_stream_named(
+        &open,
+        total,
+        output,
+        recipients,
+        armor,
+        signer,
+        hide_name,
+        on_progress,
+    )
+}
+
+/// [`encrypt_file_named`] for any plaintext that can be opened twice, `total`
+/// bytes long: what a folder archive goes through.
+///
+/// # Errors
+///
+/// As [`encrypt_file`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site per plaintext shape"
+)]
+pub fn encrypt_stream_named(
+    open: Opener<'_>,
+    total: u64,
+    output: &Path,
+    recipients: &[Parsed],
+    armor: bool,
+    signer: Signer<'_>,
+    hide_name: Option<&str>,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    let sha = hash_reader(&mut *open()?, total, on_progress)?;
     let (fk, stanzas) = prepare(recipients, &sha, signer, hide_name)?;
 
-    let mut reader = BufReader::with_capacity(CHUNK, File::open(input).map_err(io_at(input))?);
+    let mut reader = open()?;
     let (guard, sink) = TempOut::create(output)?;
     let mut second = Sha512::new();
     let mut progress = |done: u64| {
@@ -334,9 +376,46 @@ pub fn encrypt_file_passphrase(
     signer: Signer<'_>,
     on_progress: ProgressFn<'_>,
 ) -> Result<()> {
-    use crate::archive::signed_bundle as bundle;
     let total = fs::metadata(input).map_err(io_at(input))?.len();
-    let sha = hash_file(input, total, on_progress)?;
+    let open = || -> Result<Box<dyn Read>> {
+        Ok(Box::new(BufReader::with_capacity(
+            CHUNK,
+            File::open(input).map_err(io_at(input))?,
+        )))
+    };
+    encrypt_stream_passphrase(
+        &open,
+        total,
+        output,
+        passphrase,
+        original_name,
+        armor,
+        signer,
+        on_progress,
+    )
+}
+
+/// [`encrypt_file_passphrase`] for any plaintext that can be opened twice.
+///
+/// # Errors
+///
+/// As [`encrypt_file`].
+#[expect(
+    clippy::too_many_arguments,
+    reason = "one call site per plaintext shape"
+)]
+pub fn encrypt_stream_passphrase(
+    open: Opener<'_>,
+    total: u64,
+    output: &Path,
+    passphrase: SecretString,
+    original_name: &str,
+    armor: bool,
+    signer: Signer<'_>,
+    on_progress: ProgressFn<'_>,
+) -> Result<()> {
+    use crate::archive::signed_bundle as bundle;
+    let sha = hash_reader(&mut *open()?, total, on_progress)?;
     let manifest = bundle::manifest_v2(original_name);
     let message = bundle::v2_message(&manifest, &sha);
     let signature = signer(&message, bundle::NAMESPACE_V2)?;
@@ -350,7 +429,7 @@ pub fn encrypt_file_passphrase(
     }
 
     let encryptor = crate::passphrase::encryptor(passphrase)?;
-    let mut reader = BufReader::with_capacity(CHUNK, File::open(input).map_err(io_at(input))?);
+    let mut reader = open()?;
     let mut counted = ProgressReader {
         inner: &mut reader,
         done: 0,

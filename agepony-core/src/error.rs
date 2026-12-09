@@ -130,6 +130,11 @@ pub enum CoreError {
     /// is damaged; the message is for the user.
     #[error("{0}")]
     HiddenName(String),
+
+    /// A folder could not be archived or unpacked; the message is for the
+    /// user.
+    #[error("{0}")]
+    Folder(String),
 }
 
 /// Convenience alias.

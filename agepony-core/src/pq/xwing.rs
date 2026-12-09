@@ -159,6 +159,12 @@ impl PrivateKey {
         ct_x_arr.copy_from_slice(ct_x);
         // x25519() hands back a bare array; that array is a shared secret.
         let ss_x = Zeroizing::new(x25519_dalek::x25519(*self.sk_x, ct_x_arr));
+        // A low-order point (the identity among them) gives the all-zero
+        // secret whatever the private key is. age refuses it, and so do the
+        // C2SP vectors (hybrid_identity, hybrid_low_order).
+        if ss_x.iter().all(|&b| b == 0) {
+            return Err(bad("the X25519 share is a low-order point"));
+        }
         let ss_m = own_secret(&ss_m);
 
         let pk_x = &self.public_key[ML_KEM_PUBLIC_SIZE..];
@@ -240,6 +246,11 @@ impl PublicKey {
         let ct_x = x25519_dalek::x25519(*ek_x, x25519_dalek::X25519_BASEPOINT_BYTES);
         // ct_x is public (it goes on the wire); ss_x is not.
         let ss_x = Zeroizing::new(x25519_dalek::x25519(*ek_x, self.pk_x));
+        // The same refusal on the way out: never encrypt to a recipient whose
+        // X25519 half is a low-order point.
+        if ss_x.iter().all(|&b| b == 0) {
+            return Err(bad("the recipient's X25519 key is a low-order point"));
+        }
         let ss_m = own_secret(&ss_m);
 
         let mut enc = [0_u8; ENC_SIZE];

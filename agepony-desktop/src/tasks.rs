@@ -108,6 +108,9 @@ pub enum Job {
         inputs: Vec<PathBuf>,
         /// Identity files to try, or a passphrase.
         unlock: Unlock,
+        /// Unpack a decrypted folder archive into a new folder next to it,
+        /// instead of leaving the `.tar`.
+        unpack: bool,
     },
     /// Re-encrypt every file in `inputs` to `target`, into `dest_dir` — the
     /// "upgrade to quantum-safe" batch. Originals are left untouched.
@@ -122,6 +125,9 @@ pub enum Job {
         passphrase: Option<SecretString>,
         /// Where the re-encrypted copies are written.
         dest_dir: PathBuf,
+        /// The folder the inputs were found under, when a whole folder was
+        /// picked: each copy keeps its path relative to it.
+        root: Option<PathBuf>,
     },
 }
 
@@ -332,13 +338,29 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     }
                     let _ = send(Update::Started(input.clone()));
 
-                    let real_name = input
-                        .file_name()
-                        .map_or_else(|| "file".to_owned(), |n| n.to_string_lossy().into_owned());
+                    // A folder goes out as one archive with its layout kept.
+                    let folder = if input.is_dir() {
+                        match agepony_core::folder::plan(input) {
+                            Ok(plan) => Some(plan),
+                            Err(e) => {
+                                let _ = send(Update::FileFailed(input.clone(), e.to_string()));
+                                continue;
+                            }
+                        }
+                    } else {
+                        None
+                    };
+                    let real_name = match &folder {
+                        Some(plan) => plan.archive_name(),
+                        None => input.file_name().map_or_else(
+                            || "file".to_owned(),
+                            |n| n.to_string_lossy().into_owned(),
+                        ),
+                    };
                     let output = match &hide_name {
                         None => {
                             let mut output = input.clone().into_os_string();
-                            output.push(".age");
+                            output.push(if folder.is_some() { ".tar.age" } else { ".age" });
                             unique_path(Path::new(&output))
                         }
                         Some(custom) => {
@@ -364,6 +386,28 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     };
 
                     let mut on_progress = file_progress(&tx, &worker_cancel);
+                    if let Some(plan) = &folder {
+                        let hide = hide_name.as_ref().map(|_| real_name.as_str());
+                        let result = encrypt_folder(
+                            plan,
+                            &output,
+                            &lock,
+                            armor,
+                            key.as_deref().map(String::as_str),
+                            hide,
+                            &mut on_progress,
+                        );
+                        let _ = match result {
+                            Ok(()) => send(Update::FileDone(
+                                input.clone(),
+                                output.clone(),
+                                None,
+                                skipped_note(plan),
+                            )),
+                            Err(e) => send(Update::FileFailed(input.clone(), e.to_string())),
+                        };
+                        continue;
+                    }
                     let result = match (&key, &lock) {
                         (None, _) if hide_name.is_some() => encrypt_file_hiding(
                             input,
@@ -490,7 +534,11 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     }
                 }
             }
-            Job::Decrypt { inputs, unlock } => {
+            Job::Decrypt {
+                inputs,
+                unlock,
+                unpack,
+            } => {
                 // Load identities once for the whole batch. scrypt on an
                 // encrypted identity file is slow by design; doing it per file
                 // would multiply that by the queue length for no reason.
@@ -553,6 +601,11 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                     )),
                                 ),
                             };
+                            let (landed, note) = if unpack {
+                                unpack_if_archive(landed, note, &got.signature, &worker_cancel)
+                            } else {
+                                (landed, note)
+                            };
                             send(Update::FileDone(
                                 input.clone(),
                                 landed,
@@ -570,6 +623,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 identity_files,
                 passphrase,
                 dest_dir,
+                root,
             } => {
                 let target = match agepony_core::recipient::parse(&target) {
                     Ok(t) => t,
@@ -596,38 +650,45 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                         break;
                     }
                     let _ = send(Update::Started(input.clone()));
+                    // Under a picked folder the copy keeps its place: the
+                    // same subfolders are made in the destination.
+                    let relative = root
+                        .as_ref()
+                        .and_then(|r| input.strip_prefix(r).ok())
+                        .map_or_else(
+                            || PathBuf::from(input.file_name().unwrap_or_default()),
+                            Path::to_path_buf,
+                        );
+                    let out = unique_path(&dest_dir.join(relative));
                     let result =
                         std::fs::read(input)
                             .map_err(|e| e.to_string())
                             .and_then(|bytes| {
-                                agepony_core::migrate::reencrypt(
+                                if let Some(parent) = out.parent() {
+                                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                                }
+                                agepony_core::migrate::reencrypt_to_file(
                                     &bytes,
                                     &identities,
                                     passphrase.as_ref(),
                                     &target,
+                                    &out,
                                 )
                                 .map_err(|e| e.to_string())
                             });
-                    match result {
-                        Ok(out_bytes) => {
-                            let name = input.file_name().map_or_else(
-                                || "file.age".to_owned(),
-                                |n| n.to_string_lossy().into_owned(),
-                            );
-                            let out = unique_path(&dest_dir.join(name));
-                            match std::fs::write(&out, out_bytes) {
-                                Ok(()) => {
-                                    let _ = send(Update::FileDone(input.clone(), out, None, None));
-                                }
-                                Err(e) => {
-                                    let _ = send(Update::FileFailed(input.clone(), e.to_string()));
-                                }
-                            }
-                        }
-                        Err(why) => {
-                            let _ = send(Update::FileFailed(input.clone(), why));
-                        }
-                    }
+                    let _ = match result {
+                        Ok(was_signed) => send(Update::FileDone(
+                            input.clone(),
+                            out,
+                            None,
+                            was_signed.then(|| {
+                                "The original was signed. The upgraded copy is not: only the \
+                                 signer can sign it again."
+                                    .to_owned()
+                            }),
+                        )),
+                        Err(why) => send(Update::FileFailed(input.clone(), why)),
+                    };
                 }
             }
         }
@@ -679,6 +740,154 @@ fn file_progress<'a>(
             return tx.send(Update::Progress(f)).is_ok();
         }
         true
+    }
+}
+
+/// Encrypt a folder as one archive, streamed straight into the encryptor so
+/// the tar never exists on disk in the clear.
+fn encrypt_folder(
+    plan: &agepony_core::folder::Plan,
+    output: &Path,
+    lock: &Lock,
+    armor: bool,
+    key: Option<&str>,
+    hide_name: Option<&str>,
+    on_progress: agepony_core::ProgressFn<'_>,
+) -> agepony_core::Result<()> {
+    use agepony_core::folder::ArchiveReader;
+    let total = plan.archive_len()?;
+    match (key, lock) {
+        (None, _) => {
+            let to = match lock {
+                Lock::Recipients(r) => To::Recipients(r),
+                Lock::Passphrase(p) => To::Passphrase(p.clone()),
+            };
+            agepony_core::encrypt::encrypt_stream(
+                &mut ArchiveReader::new(plan),
+                total,
+                output,
+                to,
+                armor,
+                hide_name,
+                on_progress,
+            )
+        }
+        (Some(k), lock) => {
+            let signer = |m: &[u8], ns: &str| agepony_core::signing::sign_detached(k, m, ns);
+            let open = || -> agepony_core::Result<Box<dyn std::io::Read + '_>> {
+                Ok(Box::new(ArchiveReader::new(plan)))
+            };
+            match lock {
+                Lock::Recipients(r) => agepony_core::signed::encrypt_stream_named(
+                    &open,
+                    total,
+                    output,
+                    r,
+                    armor,
+                    &signer,
+                    hide_name,
+                    on_progress,
+                ),
+                Lock::Passphrase(p) => agepony_core::signed::encrypt_stream_passphrase(
+                    &open,
+                    total,
+                    output,
+                    p.clone(),
+                    &plan.archive_name(),
+                    armor,
+                    &signer,
+                    on_progress,
+                ),
+            }
+        }
+    }
+}
+
+/// What a folder walk left out, for the row.
+fn skipped_note(plan: &agepony_core::folder::Plan) -> Option<String> {
+    if plan.skipped.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = plan.skipped.iter().take(5).map(String::as_str).collect();
+    let more = plan.skipped.len().saturating_sub(shown.len());
+    let mut note = format!(
+        "Left out, because they are links or special files: {}",
+        shown.join(", ")
+    );
+    if more > 0 {
+        note.push_str(&format!(" and {more} more"));
+    }
+    note.push('.');
+    Some(note)
+}
+
+/// After a decrypt: when what landed is an archive, unpack it into a new
+/// folder beside it and remove the `.tar` this job just wrote. Anything that
+/// stops the unpack leaves the `.tar` in place with a note; a decrypt that
+/// finished is never turned into a failure.
+fn unpack_if_archive(
+    landed: PathBuf,
+    note: Option<String>,
+    signature: &SignatureCheck,
+    cancel: &AtomicBool,
+) -> (PathBuf, Option<String>) {
+    if !agepony_core::folder::is_archive_file(&landed) {
+        return (landed, note);
+    }
+    // A signature that did not hold: keep the archive as one file, so nothing
+    // from an unverified sender is spread into a folder.
+    let failed = match signature {
+        SignatureCheck::Unsigned => false,
+        SignatureCheck::Unreadable(_) => true,
+        SignatureCheck::Checked { verdict, .. } => !verdict.valid,
+    };
+    if failed {
+        return (
+            landed,
+            Some(
+                "Saved as one .tar file and not unpacked, because its signature did not verify."
+                    .to_owned(),
+            ),
+        );
+    }
+    let dest = landed
+        .parent()
+        .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+    let name = landed.file_name().map_or_else(
+        || "archive".to_owned(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let loose = name.strip_suffix(".tar").unwrap_or(&name).to_owned();
+    let unpacked = std::fs::File::open(&landed)
+        .map_err(|e| e.to_string())
+        .and_then(|f| {
+            let mut reader = std::io::BufReader::with_capacity(agepony_core::CHUNK, f);
+            agepony_core::folder::unpack(&mut reader, &dest, &loose, &mut |_| {
+                !cancel.load(Ordering::Relaxed)
+            })
+            .map_err(|e| e.to_string())
+        });
+    match unpacked {
+        Ok(done) => {
+            let _ = std::fs::remove_file(&landed);
+            let first = done.roots.first().cloned().unwrap_or(landed);
+            let note = if done.roots.len() > 1 {
+                Some(format!(
+                    "Unpacked into {} folders, {} files.",
+                    done.roots.len(),
+                    done.files
+                ))
+            } else {
+                Some(format!("Unpacked, {} files.", done.files))
+            };
+            (first, note)
+        }
+        Err(why) => (
+            landed,
+            Some(format!(
+                "Decrypted and saved as one .tar file. It could not be unpacked: {why}"
+            )),
+        ),
     }
 }
 
@@ -874,6 +1083,7 @@ mod tests {
                     files: vec![id_file],
                     passphrase: None,
                 },
+                unpack: false,
             },
             || {},
         ));
@@ -932,6 +1142,7 @@ mod tests {
             Job::Decrypt {
                 inputs: vec![outer],
                 unlock: Unlock::Passphrase(pass()),
+                unpack: false,
             },
             || {},
         ));
@@ -940,6 +1151,164 @@ mod tests {
         let entries = tar::extract(&std::fs::read(dir.join("bundle.tar")).unwrap()).unwrap();
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].name, "one.txt");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder goes out as one archive and comes back as a folder, signed or
+    /// not, to a key or a passphrase, with or without its name hidden.
+    #[test]
+    fn a_folder_round_trips_through_encrypt_and_unpack() {
+        let base = std::env::temp_dir().join("agepony-tasks-folder");
+        let _ = std::fs::remove_dir_all(&base);
+        let id = age::x25519::Identity::generate();
+        let sign_dir = base.join("keys");
+        std::fs::create_dir_all(&sign_dir).unwrap();
+        let id_file = sign_dir.join("key.txt");
+        {
+            use age::secrecy::ExposeSecret as _;
+            std::fs::write(&id_file, id.to_string().expose_secret()).unwrap();
+        }
+        let sign_key = sign_dir.join("signing");
+        let generated = agepony_core::signing::mldsa::generate().unwrap();
+        std::fs::write(&sign_key, &generated.secret).unwrap();
+        let pass = || SecretString::from("a passphrase for folders".to_owned());
+
+        for (case, passphrase, signed, hide) in [
+            ("plain", false, false, false),
+            ("signed", false, true, false),
+            ("hidden", false, false, true),
+            ("pass", true, false, false),
+            ("pass-hidden", true, false, true),
+            ("pass-signed", true, true, true),
+        ] {
+            let dir = base.join(case);
+            let src = dir.join("Trip Photos");
+            std::fs::create_dir_all(src.join("day one/raw")).unwrap();
+            std::fs::create_dir_all(src.join("empty")).unwrap();
+            std::fs::write(src.join("notes.txt"), b"notes").unwrap();
+            std::fs::write(src.join("day one/a.jpg"), vec![7_u8; 70_000]).unwrap();
+            std::fs::write(src.join("day one/raw/b.raw"), b"raw").unwrap();
+
+            let lock = if passphrase {
+                Lock::Passphrase(pass())
+            } else {
+                Lock::Recipients(vec![
+                    agepony_core::recipient::parse(&id.to_public().to_string()).unwrap(),
+                ])
+            };
+            let done = wait(spawn(
+                Job::Encrypt {
+                    inputs: vec![src.clone()],
+                    lock,
+                    armor: false,
+                    sign: signed.then(|| SignKey {
+                        path: sign_key.clone(),
+                        passphrase: None,
+                    }),
+                    hide_name: hide.then(|| "sealed".to_owned()),
+                },
+                || {},
+            ));
+            assert!(done.failed.is_empty(), "{case}: {:?}", done.failed);
+            let expect = if hide {
+                "sealed.age"
+            } else {
+                "Trip Photos.tar.age"
+            };
+            assert_eq!(done.done[0].output, dir.join(expect), "{case}");
+
+            // Decrypt somewhere the original is not, so the folder name is free.
+            let out_dir = dir.join("received");
+            std::fs::create_dir_all(&out_dir).unwrap();
+            let moved = out_dir.join(expect);
+            std::fs::rename(dir.join(expect), &moved).unwrap();
+            let unlock = if passphrase {
+                Unlock::Passphrase(pass())
+            } else {
+                Unlock::Identities {
+                    files: vec![id_file.clone()],
+                    passphrase: None,
+                }
+            };
+            let opened = wait(spawn(
+                Job::Decrypt {
+                    inputs: vec![moved],
+                    unlock,
+                    unpack: true,
+                },
+                || {},
+            ));
+            assert!(opened.failed.is_empty(), "{case}: {:?}", opened.failed);
+            let got = &opened.done[0];
+            assert_eq!(
+                got.output,
+                out_dir.join("Trip Photos"),
+                "{case}: {:?}",
+                got.note
+            );
+            assert_eq!(got.note.as_deref(), Some("Unpacked, 3 files."), "{case}");
+            assert_eq!(
+                got.signature
+                    .as_ref()
+                    .is_some_and(SignatureCheck::is_signed),
+                signed,
+                "{case}"
+            );
+            let root = out_dir.join("Trip Photos");
+            assert_eq!(std::fs::read(root.join("notes.txt")).unwrap(), b"notes");
+            assert_eq!(
+                std::fs::read(root.join("day one/a.jpg")).unwrap().len(),
+                70_000
+            );
+            assert_eq!(
+                std::fs::read(root.join("day one/raw/b.raw")).unwrap(),
+                b"raw"
+            );
+            assert!(root.join("empty").is_dir());
+            // The .tar the decrypt wrote on the way is gone.
+            assert_eq!(
+                names(&out_dir),
+                vec!["Trip Photos".to_owned(), expect.to_owned()]
+            );
+        }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// With unpacking off the archive is saved as one file, under its name.
+    #[test]
+    fn a_folder_archive_stays_a_tar_when_unpacking_is_off() {
+        let dir = std::env::temp_dir().join("agepony-tasks-folder-tar");
+        let _ = std::fs::remove_dir_all(&dir);
+        let src = dir.join("docs");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), b"a").unwrap();
+        let pass = || SecretString::from("another passphrase".to_owned());
+        let done = wait(spawn(
+            Job::Encrypt {
+                inputs: vec![src],
+                lock: Lock::Passphrase(pass()),
+                armor: true,
+                sign: None,
+                hide_name: None,
+            },
+            || {},
+        ));
+        assert!(done.failed.is_empty(), "{:?}", done.failed);
+        let opened = wait(spawn(
+            Job::Decrypt {
+                inputs: vec![dir.join("docs.tar.age")],
+                unlock: Unlock::Passphrase(pass()),
+                unpack: false,
+            },
+            || {},
+        ));
+        assert_eq!(opened.done[0].output, dir.join("docs.tar"));
+        let entries = agepony_core::archive::tar::extract_paths(
+            &std::fs::read(dir.join("docs.tar")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(entries[0].0.path, "docs/");
+        assert_eq!(entries[1].0.path, "docs/a.txt");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
