@@ -118,6 +118,10 @@ pub const ICON_FONT: &str = "Lucide";
 pub fn install(ctx: &Context) {
     install_fonts(ctx);
     install_style(ctx);
+    // egui's "two widgets share an id" overlay is a development aid. The
+    // setting is saved with the window state, so a development run would
+    // otherwise leave it switched on for the release build that follows.
+    ctx.options_mut(|o| o.warn_on_id_clash = cfg!(debug_assertions));
 }
 
 /// Embed Inter and JetBrains Mono.
@@ -922,7 +926,8 @@ pub fn queue_row(
     if revealable {
         let sense = ui.interact(
             inner.response.rect,
-            ui.id().with(("queue-row", name, detail)),
+            // The row's own id: two rows can show the same name and detail.
+            inner.response.id.with("queue-row"),
             Sense::click(),
         );
         if sense.on_hover_text("Show in folder").clicked() {
@@ -1288,7 +1293,12 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize>
     }
 
     let height = 26.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    // The control's own id, which is unique to this one control. `ui.id()` is
+    // shared by sibling `Ui`s, so two segmented controls on one screen (the
+    // theme picker and the PIN or password picker on Settings) would give
+    // their segments the same ids and steal each other's clicks.
+    let (rect, whole) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
     let radius = CornerRadius::same(8);
     let dark = ui.visuals().dark_mode;
 
@@ -1310,7 +1320,7 @@ pub fn segmented(ui: &mut Ui, labels: &[&str], selected: usize) -> Option<usize>
         #[allow(clippy::cast_precision_loss)]
         let x = rect.left() + seg_w * i as f32;
         let seg = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(seg_w, height));
-        let response = ui.interact(seg, ui.id().with(("segment", i)), Sense::click());
+        let response = ui.interact(seg, whole.id.with(("segment", i)), Sense::click());
 
         if i == selected {
             ui.painter().rect_filled(
