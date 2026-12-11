@@ -3,7 +3,8 @@
 Pure Rust. egui/eframe. One binary per platform. Same files, same identities,
 same recipients as AgePony iOS and Android.
 
-**Status:** 2.2.2. Feature parity with AgePony iOS and Android. See `RELEASING.md`.
+**Status:** 3.0.0. Parity with AgePony 5.3.0 on iOS and Android, except hardware-backed keys
+and the two right-to-left languages. See `RELEASING.md`.
 
 ## Getting started
 

@@ -791,7 +791,7 @@ const FAMILY: &[PonyApp] = &[
     PonyApp {
         name: "TapPony",
         tagline: crate::i18n::k("Tap an NFC tag and send it to your own server."),
-        platforms: "Android",
+        platforms: "iPhone · Android",
         url: "https://tappony.app",
         accent: egui::Color32::from_rgb(0x2F, 0xB5, 0x7A),
     },
