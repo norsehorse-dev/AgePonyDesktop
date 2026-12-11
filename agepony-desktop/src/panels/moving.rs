@@ -10,6 +10,7 @@
 //! one.
 
 use crate::app::App;
+use crate::i18n::{t, tf, tn};
 use crate::{qr, theme};
 use age::secrecy::SecretString;
 use agepony_core::moving::{self, Item, ItemState, Preview, Summary, Vault};
@@ -145,32 +146,36 @@ macro_rules! vault {
 /// The card on Settings that leads here.
 pub fn entry_card(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
-        theme::section(ui, "Move and back up keys");
+        theme::section(ui, t("Move and back up keys"));
         ui.add_space(theme::space::SM);
         let rows: [(&str, &str, View); 5] = [
             (
-                "Back up everything…",
-                "One passphrase-protected file with your keys, recipients, trusted signers and notes.",
+                t("Back up everything…"),
+                t(
+                    "One passphrase-protected file with your keys, recipients, trusted signers and notes.",
+                ),
                 View::Backup,
             ),
             (
-                "Restore from a backup…",
-                "From a file made here or by AgePony on a phone. Adds what is missing; replaces nothing.",
+                t("Restore from a backup…"),
+                t(
+                    "From a file made here or by AgePony on a phone. Adds what is missing; replaces nothing.",
+                ),
                 View::Restore,
             ),
             (
-                "Receive keys…",
-                "From AgePony on another device, over your network or as a file.",
+                t("Receive keys…"),
+                t("From AgePony on another device, over your network or as a file."),
                 View::Receive,
             ),
             (
-                "Send keys…",
-                "To AgePony on another device that is showing its receive code.",
+                t("Send keys…"),
+                t("To AgePony on another device that is showing its receive code."),
                 View::Send,
             ),
             (
-                "Paper backup…",
-                "Print your age keys as a QR code and text, or type one back in.",
+                t("Paper backup…"),
+                t("Print your age keys as a QR code and text, or type one back in."),
                 View::Paper,
             ),
         ];
@@ -193,20 +198,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     };
     let (title, subtitle) = match view {
         View::Backup => (
-            "Back up everything",
-            "Keys, recipients, trusted signers and notes in one protected file.",
+            t("Back up everything"),
+            t("Keys, recipients, trusted signers and notes in one protected file."),
         ),
         View::Restore => (
-            "Restore from a backup",
-            "Adds what is missing. Nothing already here is replaced.",
+            t("Restore from a backup"),
+            t("Adds what is missing. Nothing already here is replaced."),
         ),
-        View::Receive => ("Receive keys", "From AgePony on another device."),
-        View::Send => ("Send keys", "To AgePony on another device."),
-        View::Paper => ("Paper backup", "Your age keys on a sheet of paper."),
+        View::Receive => (t("Receive keys"), t("From AgePony on another device.")),
+        View::Send => (t("Send keys"), t("To AgePony on another device.")),
+        View::Paper => (t("Paper backup"), t("Your age keys on a sheet of paper.")),
     };
     let mut close = false;
     theme::screen_head(ui, title, subtitle, |ui| {
-        if theme::secondary_button(ui, "Back to Settings").clicked() {
+        if theme::secondary_button(ui, t("Back to Settings")).clicked() {
             close = true;
         }
     });
@@ -266,28 +271,33 @@ fn unlock_field(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(theme::space::SM);
-    ui.label(format!(
-        "{locked} of your keys {} protected by a passphrase of {} own. To include {}, enter it:",
-        if locked == 1 { "is" } else { "are" },
-        if locked == 1 { "its" } else { "their" },
-        if locked == 1 { "it" } else { "them" },
+    ui.label(tn(
+        locked,
+        "{0} of your keys is protected by a passphrase of its own. To include it, enter it:",
+        "{0} of your keys are protected by a passphrase of their own. To include them, enter it:",
     ));
     password(
         ui,
         &mut app.moving.unlock,
-        "Passphrase of the protected keys",
+        t("Passphrase of the protected keys"),
     );
-    ui.weak(
+    ui.weak(t(
         "Keys it does not open are left out, and named afterwards. Inside the backup or \
          transfer they are protected by its passphrase or its one-time key instead.",
-    );
+    ));
 }
 
 fn locked_note(locked: &[String]) -> String {
     if locked.is_empty() {
         String::new()
     } else {
-        format!(" Not included (passphrase needed): {}.", locked.join(", "))
+        format!(
+            " {}",
+            tf(
+                "Not included (passphrase needed): {0}.",
+                &[&locked.join(", ")]
+            )
+        )
     }
 }
 
@@ -295,31 +305,36 @@ fn locked_note(locked: &[String]) -> String {
 
 fn backup(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
-        theme::section(ui, "Protect the backup");
+        theme::section(ui, t("Protect the backup"));
         ui.add_space(theme::space::SM);
-        ui.label(
+        ui.label(t(
             "The backup is one age file under this passphrase. Anyone with the file and the \
              passphrase has your keys, and without the passphrase nobody can open it, you \
              included.",
-        );
+        ));
         ui.add_space(theme::space::SM);
-        password(ui, &mut app.moving.pass, "Backup passphrase");
-        password(ui, &mut app.moving.confirm, "Again");
+        password(ui, &mut app.moving.pass, t("Backup passphrase"));
+        password(ui, &mut app.moving.confirm, t("Again"));
         let pass = app.moving.pass.as_str();
         if !pass.is_empty() && pass.chars().count() < 12 {
-            ui.weak("Short. Four or more random words make a much stronger passphrase.");
+            ui.weak(t(
+                "Short. Four or more random words make a much stronger passphrase.",
+            ));
         }
         unlock_field(app, ui);
         if app.notes.is_none() && app.lock.is_set() {
             ui.add_space(theme::space::TIGHT);
-            ui.weak("Notes are locked and will not be in this backup.");
+            ui.weak(t("Notes are locked and will not be in this backup."));
         }
         ui.add_space(theme::space::SM);
         let ready = !app.moving.pass.is_empty() && *app.moving.pass == *app.moving.confirm;
         if !app.moving.confirm.is_empty() && !ready {
-            ui.colored_label(theme::danger_ink(ui), "The two passphrases are different.");
+            ui.colored_label(
+                theme::danger_ink(ui),
+                t("The two passphrases are different."),
+            );
         }
-        if theme::primary_button_enabled(ui, "Save backup…", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Save backup…"), ready).clicked() {
             save_backup(app);
         }
     });
@@ -331,14 +346,20 @@ fn save_backup(app: &mut App) {
     let made = moving::collect_backup(&mut vault!(app), unlock.as_ref(), &settings);
     let (backup, collected, notes) = match made {
         Ok(v) => v,
-        Err(e) => return app.moving.fail(format!("Could not gather the backup: {e}")),
+        Err(e) => {
+            return app.moving.fail(tf(
+                "Could not gather the backup: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
+        }
     };
     let sealed = match p::seal_backup(&backup, secret(&app.moving.pass)) {
         Ok(s) => s,
         Err(e) => {
-            return app
-                .moving
-                .fail(format!("Could not protect the backup: {e}"));
+            return app.moving.fail(tf(
+                "Could not protect the backup: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
         }
     };
     drop(backup);
@@ -350,20 +371,29 @@ fn save_backup(app: &mut App) {
     };
     match agepony_core::identity::write_private(&path, &sealed) {
         Ok(()) => {
+            let parts = [
+                tn(collected.keys, "{0} key", "{0} keys"),
+                tn(collected.recipients, "{0} recipient", "{0} recipients"),
+                tn(
+                    collected.signers,
+                    "{0} trusted signer",
+                    "{0} trusted signers",
+                ),
+                tn(notes, "{0} note", "{0} notes"),
+            ];
             let text = format!(
-                "Saved {}: {} keys, {} recipients, {} trusted signers, {} notes.{}",
-                path.display(),
-                collected.keys,
-                collected.recipients,
-                collected.signers,
-                notes,
+                "{}{}",
+                tf("Saved {0}: {1}.", &[&path.display(), &parts.join(", ")]),
                 locked_note(&collected.locked)
             );
             app.moving.open(View::Backup);
             app.moving.say(text);
             app.forget_text_history();
         }
-        Err(e) => app.moving.fail(format!("Could not write the backup: {e}")),
+        Err(e) => app.moving.fail(tf(
+            "Could not write the backup: {0}",
+            &[&crate::i18n::err(&e)],
+        )),
     }
 }
 
@@ -371,7 +401,7 @@ fn save_backup(app: &mut App) {
 
 fn restore(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
-        theme::section(ui, "The backup file");
+        theme::section(ui, t("The backup file"));
         ui.add_space(theme::space::SM);
         match app
             .moving
@@ -380,26 +410,26 @@ fn restore(app: &mut App, ui: &mut egui::Ui) {
             .map(|(path, _)| path.display().to_string())
         {
             None => {
-                ui.label(
+                ui.label(t(
                     "Choose a backup made by AgePony here or on a phone. An identity file, \
                      plain or passphrase-protected, opens here too: every key in it is listed.",
-                );
+                ));
                 ui.add_space(theme::space::SM);
-                if theme::primary_button(ui, "Choose a backup file…").clicked() {
+                if theme::primary_button(ui, t("Choose a backup file…")).clicked() {
                     choose_backup(app);
                 }
             }
             Some(name) => {
                 ui.label(egui::RichText::new(name).font(theme::semibold(13.0)));
                 ui.add_space(theme::space::SM);
-                password(ui, &mut app.moving.pass, "Backup passphrase");
+                password(ui, &mut app.moving.pass, t("Backup passphrase"));
                 ui.add_space(theme::space::SM);
                 ui.horizontal(|ui| {
                     let ready = !app.moving.pass.is_empty();
-                    if theme::primary_button_enabled(ui, "Open", ready).clicked() {
+                    if theme::primary_button_enabled(ui, t("Open"), ready).clicked() {
                         open_backup(app);
                     }
-                    if theme::secondary_button(ui, "Choose another…").clicked() {
+                    if theme::secondary_button(ui, t("Choose another…")).clicked() {
                         choose_backup(app);
                     }
                 });
@@ -424,7 +454,7 @@ fn choose_backup(app: &mut App) {
                     _ => {
                         return app
                             .moving
-                            .fail("That file is not an AgePony backup or an identity file.");
+                            .fail(t("That file is not an AgePony backup or an identity file."));
                     }
                 }
             }
@@ -438,9 +468,9 @@ fn choose_backup(app: &mut App) {
 fn read_capped(path: &std::path::Path) -> Result<Vec<u8>, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > p::MAX_BYTES as u64 {
-        return Err("That file is too large to be an AgePony backup or transfer.".to_owned());
+        return Err(t("That file is too large to be an AgePony backup or transfer.").to_owned());
     }
-    std::fs::read(path).map_err(|e| format!("Could not read the file: {e}"))
+    std::fs::read(path).map_err(|e| tf("Could not read the file: {0}", &[&e]))
 }
 
 fn open_backup(app: &mut App) {
@@ -470,7 +500,7 @@ fn open_backup(app: &mut App) {
             app.moving.message = None;
             app.forget_text_history();
         }
-        Err(agepony_core::CoreError::Decrypt(_)) => app.moving.fail("Wrong passphrase."),
+        Err(agepony_core::CoreError::Decrypt(_)) => app.moving.fail(t("Wrong passphrase.")),
         Err(e) => {
             // Not a backup. A passphrase-protected identity file (issue #18)
             // opens with the same passphrase and goes through the same review.
@@ -483,7 +513,7 @@ fn open_backup(app: &mut App) {
                     let text = Zeroizing::new(text);
                     review_identity_file(app, &text);
                 }
-                _ => app.moving.fail(e.to_string()),
+                _ => app.moving.fail(crate::i18n::err(&e)),
             }
         }
     }
@@ -493,7 +523,7 @@ fn open_backup(app: &mut App) {
 fn review_identity_file(app: &mut App, text: &str) {
     let incoming = moving::read_identity_file(text);
     if incoming.identities.is_empty() {
-        return app.moving.fail("There is no age key in that file.");
+        return app.moving.fail(t("There is no age key in that file."));
     }
     let preview = moving::preview(&vault!(app), &incoming, &[]);
     app.moving.opened = Some(Opened {
@@ -516,10 +546,10 @@ fn review_identity_file(app: &mut App, text: &str) {
 
 fn state_words(state: ItemState) -> &'static str {
     match state {
-        ItemState::New => "will be added",
-        ItemState::Held => "already here",
-        ItemState::Unsupported => "not usable on a computer yet",
-        ItemState::Damaged => "damaged, will be left out",
+        ItemState::New => t("will be added"),
+        ItemState::Held => t("already here"),
+        ItemState::Unsupported => t("not usable on a computer yet"),
+        ItemState::Damaged => t("damaged, will be left out"),
     }
 }
 
@@ -532,8 +562,19 @@ fn item_rows(ui: &mut egui::Ui, heading: &str, items: &[Item]) {
     for item in items {
         ui.horizontal(|ui| {
             ui.label(&item.name);
-            ui.weak(format!("{} · {}", item.kind, state_words(item.state)));
+            ui.weak(format!("{} · {}", kind_of(item), state_words(item.state)));
         });
+    }
+}
+
+/// An item's kind in the current language. The core's phrases are in the
+/// catalog; a key type such as `ssh-ed25519` is shown as it is.
+fn kind_of(item: &Item) -> String {
+    let kind = crate::i18n::lookup(&item.kind).unwrap_or(&item.kind);
+    if item.restricted {
+        tf("{0}, with restrictions", &[&kind])
+    } else {
+        kind.to_owned()
     }
 }
 
@@ -547,7 +588,7 @@ fn review(app: &mut App, ui: &mut egui::Ui) {
 
     if let Some(code) = opened.transfer_code.clone() {
         theme::card(ui, |ui| {
-            theme::section(ui, "Check the transfer code");
+            theme::section(ui, t("Check the transfer code"));
             ui.add_space(theme::space::SM);
             ui.label(
                 egui::RichText::new(&code)
@@ -555,42 +596,42 @@ fn review(app: &mut App, ui: &mut egui::Ui) {
                     .color(theme::ink(ui)),
             );
             ui.add_space(theme::space::TIGHT);
-            ui.label(
+            ui.label(t(
                 "The sending device shows a transfer code after it sends. If the two are not \
                  the same, this is not the transfer you were sent: cancel.",
-            );
+            ));
             ui.add_space(theme::space::TIGHT);
             ui.checkbox(
                 &mut opened.codes_match,
-                "The code on the sending device is the same",
+                t("The code on the sending device is the same"),
             );
         });
     }
 
     theme::card(ui, |ui| {
-        theme::section(ui, "What it holds");
+        theme::section(ui, t("What it holds"));
         if opened.newer_format {
             ui.add_space(theme::space::TIGHT);
-            ui.weak(
+            ui.weak(t(
                 "This backup was made by a newer AgePony. What this version understands is \
                  listed; anything else in it is left alone.",
-            );
+            ));
         }
-        item_rows(ui, "Keys", &opened.preview.keys);
-        item_rows(ui, "Recipients", &opened.preview.recipients);
-        item_rows(ui, "Notes", &opened.preview.notes);
+        item_rows(ui, t("Keys"), &opened.preview.keys);
+        item_rows(ui, t("Recipients"), &opened.preview.recipients);
+        item_rows(ui, t("Notes"), &opened.preview.notes);
         if notes_locked && !opened.preview.notes.is_empty() {
-            ui.weak("Notes are locked here, so the notes will be left out.");
+            ui.weak(t("Notes are locked here, so the notes will be left out."));
         }
 
         if !opened.preview.signers.is_empty() {
             ui.add_space(theme::space::SM);
-            ui.label(egui::RichText::new("Trusted signers").font(theme::semibold(13.0)));
+            ui.label(egui::RichText::new(t("Trusted signers")).font(theme::semibold(13.0)));
             if opened.transfer_code.is_some() {
-                ui.weak(
+                ui.weak(t(
                     "A trusted signer decides whose signatures show as verified. Tick only \
                      the ones you mean to trust.",
-                );
+                ));
             }
             for (item, tick) in opened
                 .preview
@@ -604,7 +645,7 @@ fn review(app: &mut App, ui: &mut egui::Ui) {
                     } else {
                         ui.label(&item.name);
                     }
-                    ui.weak(format!("{} · {}", item.kind, state_words(item.state)));
+                    ui.weak(format!("{} · {}", kind_of(item), state_words(item.state)));
                 });
             }
         }
@@ -613,27 +654,27 @@ fn review(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(theme::space::SM);
             ui.checkbox(
                 &mut opened.apply_settings,
-                "Also take its settings for ASCII armor and hidden file names",
+                t("Also take its settings for ASCII armor and hidden file names"),
             );
         }
 
         ui.add_space(theme::space::SM);
-        ui.weak(
+        ui.weak(t(
             "Nothing already here is replaced, and an imported key does not become your \
              active key.",
-        );
+        ));
         ui.add_space(theme::space::SM);
         let any = opened.preview.new_count() > 0 || opened.apply_settings;
         ui.horizontal(|ui| {
-            if theme::primary_button_enabled(ui, "Import", any && opened.codes_match).clicked() {
+            if theme::primary_button_enabled(ui, t("Import"), any && opened.codes_match).clicked() {
                 go = true;
             }
-            if theme::secondary_button(ui, "Cancel").clicked() {
+            if theme::secondary_button(ui, t("Cancel")).clicked() {
                 cancel = true;
             }
         });
         if !any {
-            ui.weak("Everything in it is already here.");
+            ui.weak(t("Everything in it is already here."));
         }
     });
 
@@ -678,49 +719,76 @@ fn merge(app: &mut App) {
             app.moving.message = None;
             app.moving.done = Some(summary);
         }
-        Err(e) => app.moving.fail(format!(
-            "The import stopped part way: {e}. What was added before that stays."
+        Err(e) => app.moving.fail(tf(
+            "The import stopped part way: {0}. What was added before that stays.",
+            &[&crate::i18n::err(&e)],
         )),
     }
 }
 
 fn summary_card(ui: &mut egui::Ui, done: &Summary) {
     theme::card(ui, |ui| {
-        theme::section(ui, "Imported");
+        theme::section(ui, t("Imported"));
         ui.add_space(theme::space::SM);
         let mut parts = Vec::new();
-        for (n, one, many) in [
-            (done.identities, "age key", "age keys"),
-            (done.signing_keys, "signing key", "signing keys"),
-            (done.recipients, "recipient", "recipients"),
-            (done.signers, "trusted signer", "trusted signers"),
-            (done.notes, "note", "notes"),
-        ] {
-            if n > 0 {
-                parts.push(format!("{n} {}", if n == 1 { one } else { many }));
-            }
+        if done.identities > 0 {
+            parts.push(tn(done.identities, "{0} age key", "{0} age keys"));
+        }
+        if done.signing_keys > 0 {
+            parts.push(tn(done.signing_keys, "{0} signing key", "{0} signing keys"));
+        }
+        if done.recipients > 0 {
+            parts.push(tn(done.recipients, "{0} recipient", "{0} recipients"));
+        }
+        if done.signers > 0 {
+            parts.push(tn(
+                done.signers,
+                "{0} trusted signer",
+                "{0} trusted signers",
+            ));
+        }
+        if done.notes > 0 {
+            parts.push(tn(done.notes, "{0} note", "{0} notes"));
         }
         if parts.is_empty() {
-            ui.label("Nothing new was added.");
+            ui.label(t("Nothing new was added."));
         } else {
-            ui.label(format!("Added {}.", parts.join(", ")));
+            ui.label(tf("Added {0}.", &[&parts.join(", ")]));
         }
         if done.held > 0 {
-            ui.weak(format!("{} already here, left as they were.", done.held));
+            ui.weak(tn(
+                done.held,
+                "{0} already here, left as it was.",
+                "{0} already here, left as they were.",
+            ));
         }
-        if !done.left_out.is_empty() {
+        if !done.left_out.is_empty() || done.notes_locked > 0 {
             ui.add_space(theme::space::SM);
-            ui.label("Left out:");
-            for line in &done.left_out {
-                ui.weak(line);
+            ui.label(t("Left out:"));
+            for item in &done.left_out {
+                let reason = crate::i18n::lookup(item.reason).unwrap_or(item.reason);
+                let why = match item.kind {
+                    Some(kind) => {
+                        format!("{}, {reason}", crate::i18n::lookup(kind).unwrap_or(kind))
+                    }
+                    None => reason.to_owned(),
+                };
+                ui.weak(format!("{} ({why})", item.name));
             }
+        }
+        if done.notes_locked > 0 {
+            ui.weak(tn(
+                done.notes_locked,
+                "{0} note was left out because notes are locked here.",
+                "{0} notes were left out because notes are locked here.",
+            ));
         }
         if done.identities > 0 {
             ui.add_space(theme::space::SM);
-            ui.weak(
+            ui.weak(t(
                 "The imported keys are stored without a passphrase of their own. You can add \
                  one on the Identities screen.",
-            );
+            ));
         }
     });
 }
@@ -728,8 +796,11 @@ fn summary_card(ui: &mut egui::Ui, done: &Summary) {
 // ---- receive --------------------------------------------------------------
 
 fn start_receive() -> Result<Receive, String> {
-    let identity = agepony_core::identity::generate_pq().map_err(|e| e.to_string())?;
-    let recipient = identity.to_public().map_err(|e| e.to_string())?.to_string();
+    let identity = agepony_core::identity::generate_pq().map_err(|e| crate::i18n::err(&e))?;
+    let recipient = identity
+        .to_public()
+        .map_err(|e| crate::i18n::err(&e))?
+        .to_string();
     let hosts = transfer::local_addresses();
     let token = transfer::new_token();
     let mut listener = None;
@@ -737,7 +808,7 @@ fn start_receive() -> Result<Receive, String> {
     if !hosts.is_empty() {
         // The listener only takes a transfer this session's key opens, so a
         // stray or hostile connection cannot use up the one slot.
-        let key = identity.to_bech32().map_err(|e| e.to_string())?;
+        let key = identity.to_bech32().map_err(|e| crate::i18n::err(&e))?;
         let accept = move |sealed: &[u8]| {
             agepony_core::pq::Identity::from_bech32(&key)
                 .is_ok_and(|id| p::open_transfer(sealed, &id).is_ok())
@@ -769,7 +840,7 @@ fn receive(app: &mut App, ui: &mut egui::Ui) {
             Ok(r) => app.moving.receive = Some(r),
             Err(e) => {
                 app.moving
-                    .fail(format!("Could not start a receive session: {e}"));
+                    .fail(tf("Could not start a receive session: {0}", &[&e]));
                 return;
             }
         }
@@ -789,12 +860,12 @@ fn receive(app: &mut App, ui: &mut egui::Ui) {
     }
 
     theme::card(ui, |ui| {
-        theme::section(ui, "1. Show this to the sending device");
+        theme::section(ui, t("1. Show this to the sending device"));
         ui.add_space(theme::space::SM);
-        ui.label(
+        ui.label(t(
             "On the other device open AgePony, Settings, Send keys, and scan this code. Or \
              copy it and paste it there.",
-        );
+        ));
         if let Some(rendered) = session.qr.as_ref() {
             ui.add_space(theme::space::SM);
             let size = rendered.preferred_size().max(420.0);
@@ -805,44 +876,44 @@ fn receive(app: &mut App, ui: &mut egui::Ui) {
             );
         }
         ui.add_space(theme::space::SM);
-        if theme::secondary_button(ui, "Copy the receive code").clicked() {
+        if theme::secondary_button(ui, t("Copy the receive code")).clicked() {
             ui.ctx().copy_text(session.code.clone());
         }
         ui.add_space(theme::space::SM);
-        ui.label("Confirmation code");
+        ui.label(t("Confirmation code"));
         ui.label(
             egui::RichText::new(p::confirmation_code(&session.recipient))
                 .font(egui::FontId::new(22.0, egui::FontFamily::Monospace))
                 .color(theme::ink(ui)),
         );
-        ui.weak(
+        ui.weak(t(
             "The sending device shows the same code once it has read yours. If it shows a \
              different one, it read someone else's code: stop.",
-        );
+        ));
         ui.add_space(theme::space::SM);
         if session.listener.is_some() {
-            ui.weak(
+            ui.weak(t(
                 "Waiting for the transfer on your local network. This is the only time \
                  AgePony listens on the network, and it stops when you leave this screen. \
                  Only the encrypted transfer crosses the network.",
-            );
+            ));
         } else {
-            ui.weak(
+            ui.weak(t(
                 "This computer has no local network address, so the transfer comes as a \
                  file or as text: use step 2.",
-            );
+            ));
         }
     });
 
     theme::card(ui, |ui| {
-        theme::section(ui, "2. Or bring the transfer over yourself");
+        theme::section(ui, t("2. Or bring the transfer over yourself"));
         ui.add_space(theme::space::SM);
-        ui.label(
+        ui.label(t(
             "The sending device can save the transfer as a file or copy it as text. It only \
              opens in this receive session.",
-        );
+        ));
         ui.add_space(theme::space::SM);
-        if theme::secondary_button(ui, "Choose the transfer file…").clicked() {
+        if theme::secondary_button(ui, t("Choose the transfer file…")).clicked() {
             pick_file = true;
         }
         ui.add_space(theme::space::SM);
@@ -856,7 +927,7 @@ fn receive(app: &mut App, ui: &mut egui::Ui) {
         let has_text = session
             .pasted
             .contains("-----BEGIN AGE ENCRYPTED FILE-----");
-        if theme::primary_button_enabled(ui, "Open the pasted transfer", has_text).clicked() {
+        if theme::primary_button_enabled(ui, t("Open the pasted transfer"), has_text).clicked() {
             arrived = Some(session.pasted.trim().as_bytes().to_vec());
         }
     });
@@ -899,7 +970,7 @@ fn open_transfer(app: &mut App, sealed: &[u8]) {
                 session.listener = None;
             }
         }
-        Err(e) => app.moving.fail(e.to_string()),
+        Err(e) => app.moving.fail(crate::i18n::err(&e)),
     }
 }
 
@@ -940,39 +1011,39 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
             Err(mpsc::TryRecvError::Disconnected) => {
                 app.moving.send_job = None;
                 app.moving.send_pending = None;
-                app.moving.fail("The transfer stopped unexpectedly.");
+                app.moving.fail(t("The transfer stopped unexpectedly."));
             }
         }
     }
 
     if let Some(sent) = app.moving.sent.as_ref() {
         theme::card(ui, |ui| {
-            theme::section(ui, "Sent");
+            theme::section(ui, t("Sent"));
             ui.add_space(theme::space::SM);
             ui.label(&sent.how);
             ui.add_space(theme::space::SM);
-            ui.label("Transfer code");
+            ui.label(t("Transfer code"));
             ui.label(
                 egui::RichText::new(&sent.code)
                     .font(egui::FontId::new(22.0, egui::FontFamily::Monospace))
                     .color(theme::ink(ui)),
             );
-            ui.weak(
+            ui.weak(t(
                 "The receiving device shows a transfer code before it imports. Read this one \
                  out or compare the screens: they have to be the same.",
-            );
+            ));
         });
         return;
     }
 
     let mut read_image = false;
     theme::card(ui, |ui| {
-        theme::section(ui, "1. The receive code");
+        theme::section(ui, t("1. The receive code"));
         ui.add_space(theme::space::SM);
-        ui.label(
+        ui.label(t(
             "On the receiving device open AgePony, Settings, Receive keys. Copy its code and \
              paste it here, or load a screenshot or photo of its QR code.",
-        );
+        ));
         ui.add_space(theme::space::SM);
         ui.add(
             egui::TextEdit::multiline(&mut app.moving.send_code)
@@ -981,13 +1052,13 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
                 .desired_width(f32::INFINITY)
                 .font(egui::FontId::new(12.0, egui::FontFamily::Monospace)),
         );
-        if theme::secondary_button(ui, "Read the code from an image…").clicked() {
+        if theme::secondary_button(ui, t("Read the code from an image…")).clicked() {
             read_image = true;
         }
     });
     if read_image {
         if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Images", &["png", "jpg", "jpeg"])
+            .add_filter(t("Images"), &["png", "jpg", "jpeg"])
             .pick_file()
         {
             match qr::decode_image(&path) {
@@ -996,10 +1067,10 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
                     app.moving.send_checked = false;
                     app.moving.message = None;
                 }
-                None => app.moving.fail(
+                None => app.moving.fail(t(
                     "No QR code could be read from that image. Try a screenshot, or a photo \
                      taken straight on with the whole code in frame.",
-                ),
+                )),
             }
         }
     }
@@ -1009,7 +1080,7 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
             theme::card(ui, |ui| {
                 ui.colored_label(
                     theme::danger_ink(ui),
-                    "That is not a receive code from AgePony, or part of it is missing.",
+                    t("That is not a receive code from AgePony, or part of it is missing."),
                 );
             });
         }
@@ -1019,7 +1090,7 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
     let busy = app.moving.send_job.is_some();
     let mut how: Option<u8> = None;
     theme::card(ui, |ui| {
-        theme::section(ui, "2. Check it is the right device");
+        theme::section(ui, t("2. Check it is the right device"));
         ui.add_space(theme::space::SM);
         ui.label(
             egui::RichText::new(p::confirmation_code(&recipient))
@@ -1028,41 +1099,43 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
         );
         ui.checkbox(
             &mut app.moving.send_checked,
-            "The receiving device shows the same confirmation code",
+            t("The receiving device shows the same confirmation code"),
         );
     });
     theme::card(ui, |ui| {
-        theme::section(ui, "3. Send");
+        theme::section(ui, t("3. Send"));
         ui.add_space(theme::space::SM);
-        ui.label(format!(
-            "Your {} age keys and {} signing keys are sent, encrypted so that only that \
+        ui.label(tf(
+            "Your {0} age keys and {1} signing keys are sent, encrypted so that only that \
              receive session can open them.",
-            app.store.entries().len(),
-            app.signing_store.entries().len()
+            &[
+                &app.store.entries().len(),
+                &app.signing_store.entries().len(),
+            ],
         ));
         ui.checkbox(
             &mut app.moving.send_recipients,
-            "Also send saved recipients",
+            t("Also send saved recipients"),
         );
-        ui.checkbox(&mut app.moving.send_signers, "Also send trusted signers");
+        ui.checkbox(&mut app.moving.send_signers, t("Also send trusted signers"));
         unlock_field(app, ui);
         ui.add_space(theme::space::SM);
         let ready = app.moving.send_checked && !busy;
         ui.horizontal(|ui| {
             if invite.as_ref().is_some_and(|i| !i.hosts.is_empty())
-                && theme::primary_button_enabled(ui, "Send over the network", ready).clicked()
+                && theme::primary_button_enabled(ui, t("Send over the network"), ready).clicked()
             {
                 how = Some(0);
             }
-            if ready && theme::secondary_button(ui, "Save as a file…").clicked() {
+            if ready && theme::secondary_button(ui, t("Save as a file…")).clicked() {
                 how = Some(1);
             }
-            if ready && theme::secondary_button(ui, "Copy as text").clicked() {
+            if ready && theme::secondary_button(ui, t("Copy as text")).clicked() {
                 how = Some(2);
             }
         });
         if busy {
-            ui.weak("Sending…");
+            ui.weak(t("Sending…"));
         }
     });
 
@@ -1082,7 +1155,12 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
     });
     let (sealed, keys, locked) = match sealed {
         Ok(v) => v,
-        Err(e) => return app.moving.fail(format!("Could not make the transfer: {e}")),
+        Err(e) => {
+            return app.moving.fail(tf(
+                "Could not make the transfer: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
+        }
     };
     let code = p::transfer_code(&sealed);
     let tail = locked_note(&locked);
@@ -1093,14 +1171,21 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
                 let result =
-                    transfer::send(&invite, &sealed, p::APP_NAME).map_err(|e| e.to_string());
+                    transfer::send(&invite, &sealed, p::APP_NAME).map_err(|e| crate::i18n::err(&e));
                 let _ = tx.send(result);
                 ctx.request_repaint();
             });
             app.moving.send_job = Some(rx);
             app.moving.send_pending = Some(Sent {
                 code,
-                how: format!("{keys} keys were delivered over the network.{tail}"),
+                how: format!(
+                    "{}{tail}",
+                    tn(
+                        keys,
+                        "{0} key was delivered over the network.",
+                        "{0} keys were delivered over the network.",
+                    )
+                ),
             });
         }
         1 => {
@@ -1112,16 +1197,28 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
             };
             match agepony_core::identity::write_private(&path, &sealed) {
                 Ok(()) => {
+                    let saved = if keys == 1 {
+                        tf(
+                            "{0} key was saved to {1}. Bring that file to the receiving \
+                             device; only its open receive session can read it.",
+                            &[&keys, &path.display()],
+                        )
+                    } else {
+                        tf(
+                            "{0} keys were saved to {1}. Bring that file to the receiving \
+                             device; only its open receive session can read it.",
+                            &[&keys, &path.display()],
+                        )
+                    };
                     app.moving.sent = Some(Sent {
                         code,
-                        how: format!(
-                            "{keys} keys were saved to {}. Bring that file to the receiving \
-                             device; only its open receive session can read it.{tail}",
-                            path.display()
-                        ),
+                        how: format!("{saved}{tail}"),
                     });
                 }
-                Err(e) => app.moving.fail(format!("Could not write the file: {e}")),
+                Err(e) => app.moving.fail(tf(
+                    "Could not write the file: {0}",
+                    &[&crate::i18n::err(&e)],
+                )),
             }
         }
         _ => match p::armor(&sealed) {
@@ -1130,12 +1227,18 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
                 app.moving.sent = Some(Sent {
                     code,
                     how: format!(
-                        "{keys} keys were copied as text. Paste it on the receiving device; \
-                         only its open receive session can read it.{tail}"
+                        "{}{tail}",
+                        tn(
+                            keys,
+                            "{0} key was copied as text. Paste it on the receiving device; \
+                             only its open receive session can read it.",
+                            "{0} keys were copied as text. Paste it on the receiving device; \
+                             only its open receive session can read it.",
+                        )
                     ),
                 });
             }
-            Err(e) => app.moving.fail(e.to_string()),
+            Err(e) => app.moving.fail(crate::i18n::err(&e)),
         },
     }
 }
@@ -1144,39 +1247,41 @@ fn send(app: &mut App, ui: &mut egui::Ui) {
 
 fn paper(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
-        theme::section(ui, "Make a paper backup");
+        theme::section(ui, t("Make a paper backup"));
         ui.add_space(theme::space::SM);
-        ui.label(
+        ui.label(t(
             "A sheet with your age keys as a QR code and as text. SSH signing keys are not \
              on it. Protected with a passphrase, the sheet is an ordinary age file: AgePony \
              on any device restores it, and so does age -d.",
-        );
+        ));
         ui.add_space(theme::space::SM);
         if !app.moving.paper_plain {
-            password(ui, &mut app.moving.pass, "Passphrase for the sheet");
-            password(ui, &mut app.moving.confirm, "Again");
+            password(ui, &mut app.moving.pass, t("Passphrase for the sheet"));
+            password(ui, &mut app.moving.confirm, t("Again"));
         }
         ui.checkbox(
             &mut app.moving.paper_plain,
-            "No passphrase: anyone who sees the sheet has the keys",
+            t("No passphrase: anyone who sees the sheet has the keys"),
         );
         unlock_field(app, ui);
         ui.add_space(theme::space::SM);
         let ready = app.moving.paper_plain
             || (!app.moving.pass.is_empty() && *app.moving.pass == *app.moving.confirm);
-        if theme::primary_button_enabled(ui, "Save the sheet as a PDF…", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Save the sheet as a PDF…"), ready).clicked() {
             save_paper(app);
         }
-        ui.weak(
+        ui.weak(t(
             "The PDF holds your keys. Print it, then delete it and empty the trash; a \
              printer on a network or with a hard disk may keep a copy too.",
-        );
+        ));
     });
 
     theme::card(ui, |ui| {
-        theme::section(ui, "Restore from a paper backup");
+        theme::section(ui, t("Restore from a paper backup"));
         ui.add_space(theme::space::SM);
-        ui.label("Type or paste the text from the sheet, or load a scan or photo of its QR code.");
+        ui.label(t(
+            "Type or paste the text from the sheet, or load a scan or photo of its QR code.",
+        ));
         ui.add_space(theme::space::SM);
         ui.add(
             egui::TextEdit::multiline(&mut *app.moving.paper_text)
@@ -1188,18 +1293,18 @@ fn paper(app: &mut App, ui: &mut egui::Ui) {
         let sealed = p::paper_is_sealed(&app.moving.paper_text);
         if sealed {
             // Its own field: the passphrase above is for making a sheet.
-            password(ui, &mut app.moving.unlock, "Passphrase of the sheet");
+            password(ui, &mut app.moving.unlock, t("Passphrase of the sheet"));
         }
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
             let ready = !app.moving.paper_text.trim().is_empty()
                 && (!sealed || !app.moving.unlock.is_empty());
-            if theme::primary_button_enabled(ui, "Open", ready).clicked() {
+            if theme::primary_button_enabled(ui, t("Open"), ready).clicked() {
                 open_paper(app);
             }
-            if theme::secondary_button(ui, "Read the QR code from an image…").clicked() {
+            if theme::secondary_button(ui, t("Read the QR code from an image…")).clicked() {
                 if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Images", &["png", "jpg", "jpeg"])
+                    .add_filter(t("Images"), &["png", "jpg", "jpeg"])
                     .pick_file()
                 {
                     match qr::decode_image(&path) {
@@ -1207,10 +1312,10 @@ fn paper(app: &mut App, ui: &mut egui::Ui) {
                             app.moving.paper_text = Zeroizing::new(text);
                             app.moving.message = None;
                         }
-                        None => app.moving.fail(
+                        None => app.moving.fail(t(
                             "No QR code could be read from that image. A flat scan works \
                              best; the text on the sheet can always be typed in instead.",
-                        ),
+                        )),
                     }
                 }
             }
@@ -1223,7 +1328,8 @@ fn save_paper(app: &mut App) {
     let (identity_file, count, locked) = moving::paper_text(&app.store, unlock.as_ref());
     if count == 0 {
         return app.moving.fail(format!(
-            "There are no age keys to put on the sheet.{}",
+            "{}{}",
+            t("There are no age keys to put on the sheet."),
             locked_note(&locked)
         ));
     }
@@ -1232,7 +1338,12 @@ fn save_paper(app: &mut App) {
     } else {
         match p::seal_paper(&identity_file, secret(&app.moving.pass)) {
             Ok(armored) => Zeroizing::new(armored),
-            Err(e) => return app.moving.fail(format!("Could not protect the sheet: {e}")),
+            Err(e) => {
+                return app.moving.fail(tf(
+                    "Could not protect the sheet: {0}",
+                    &[&crate::i18n::err(&e)],
+                ));
+            }
         }
     };
     let code = qr::modules_exact(&text);
@@ -1270,17 +1381,19 @@ fn save_paper(app: &mut App) {
     };
     match agepony_core::identity::write_private(&path, &bytes) {
         Ok(()) => {
-            let said = format!(
-                "Saved {} with {count} age {}.{}",
-                path.display(),
-                if count == 1 { "key" } else { "keys" },
-                locked_note(&locked)
-            );
+            let saved = if count == 1 {
+                tf("Saved {0} with {1} age key.", &[&path.display(), &count])
+            } else {
+                tf("Saved {0} with {1} age keys.", &[&path.display(), &count])
+            };
+            let said = format!("{saved}{}", locked_note(&locked));
             app.moving.open(View::Paper);
             app.moving.say(said);
             app.forget_text_history();
         }
-        Err(e) => app.moving.fail(format!("Could not write the PDF: {e}")),
+        Err(e) => app
+            .moving
+            .fail(tf("Could not write the PDF: {0}", &[&crate::i18n::err(&e)])),
     }
 }
 
@@ -1290,13 +1403,13 @@ fn open_paper(app: &mut App) {
         match p::open_paper(&text, secret(&app.moving.unlock)) {
             Ok(t) => t,
             Err(agepony_core::CoreError::Decrypt(_)) => {
-                return app.moving.fail("Wrong passphrase.");
+                return app.moving.fail(t("Wrong passphrase."));
             }
             Err(_) => {
-                return app.moving.fail(
+                return app.moving.fail(t(
                     "The backup text is damaged or incomplete. Check it against the sheet, \
                      line by line.",
-                );
+                ));
             }
         }
     } else {

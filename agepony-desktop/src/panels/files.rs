@@ -12,6 +12,7 @@
 //! row.
 
 use crate::app::{App, DecryptSource, FileAction, QueuedFile};
+use crate::i18n::{k, t, tf, tn};
 use crate::{tasks, theme};
 use age::secrecy::SecretString;
 use std::path::{Path, PathBuf};
@@ -72,16 +73,20 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
 
     let subtitle = if n == 0 {
         if sealing {
-            "Choose files to seal to recipients or a passphrase. AgePony reads \
-             each file, so an age file picked here is routed to Decrypt instead."
-                .to_owned()
+            t(
+                "Choose files to seal to recipients or a passphrase. AgePony reads \
+                 each file, so an age file picked here is routed to Decrypt instead.",
+            )
+            .to_owned()
         } else {
-            "Choose age files to open with an identity or a passphrase. A file \
-             that is not an age file is routed to Encrypt instead."
-                .to_owned()
+            t(
+                "Choose age files to open with an identity or a passphrase. A file \
+                 that is not an age file is routed to Encrypt instead.",
+            )
+            .to_owned()
         }
     } else {
-        format!("{n} file{} queued.", if n == 1 { "" } else { "s" })
+        tn(n, "{0} file queued.", "{0} files queued.")
     };
 
     let busy = current_job(app, action).is_some_and(tasks::Running::in_flight);
@@ -92,23 +97,23 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
     let mut want_choose = false;
     let mut want_folder = false;
 
-    let title = if sealing { "Encrypt" } else { "Decrypt" };
+    let title = if sealing { t("Encrypt") } else { t("Decrypt") };
     theme::screen_head(ui, title, &subtitle, |ui| {
         if busy {
-            if theme::secondary_button(ui, "Cancel").clicked() {
+            if theme::secondary_button(ui, t("Cancel")).clicked() {
                 want_cancel = true;
             }
         } else {
-            if theme::primary_button_enabled(ui, "Run all", runnable).clicked() {
+            if theme::primary_button_enabled(ui, t("Run all"), runnable).clicked() {
                 want_run = true;
             }
-            if n > 0 && theme::secondary_button(ui, "Clear").clicked() {
+            if n > 0 && theme::secondary_button(ui, t("Clear")).clicked() {
                 want_clear = true;
             }
-            if theme::secondary_button(ui, "Choose files…").clicked() {
+            if theme::secondary_button(ui, t("Choose files…")).clicked() {
                 want_choose = true;
             }
-            if sealing && theme::secondary_button(ui, "Choose a folder…").clicked() {
+            if sealing && theme::secondary_button(ui, t("Choose a folder…")).clicked() {
                 want_folder = true;
             }
         }
@@ -146,11 +151,19 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
     // A file lands in the group its header says it belongs to, so work added
     // under the other mode is easy to miss. Name it here.
     if other_n > 0 {
-        ui.weak(format!(
-            "{other_n} file{} waiting under {}.",
-            if other_n == 1 { "" } else { "s" },
-            if sealing { "Decrypt" } else { "Encrypt" }
-        ));
+        ui.weak(if sealing {
+            tn(
+                other_n,
+                "{0} file waiting under Decrypt.",
+                "{0} files waiting under Decrypt.",
+            )
+        } else {
+            tn(
+                other_n,
+                "{0} file waiting under Encrypt.",
+                "{0} files waiting under Encrypt.",
+            )
+        });
         ui.add_space(theme::space::SM);
     }
 
@@ -161,9 +174,9 @@ fn show_mode(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
         }
         ui.add_space(theme::space::MD);
         ui.vertical_centered(|ui| {
-            ui.weak(format!(
-                "{cmd}O to browse · {cmd}Enter to run",
-                cmd = crate::app::command_symbol()
+            ui.weak(tf(
+                "{0}O to browse · {0}Enter to run",
+                &[&crate::app::command_symbol()],
             ));
         });
         return;
@@ -211,20 +224,20 @@ fn run_seal(app: &mut App, ctx: &egui::Context) {
 
     let lock = if app.files.use_passphrase {
         if app.files.passphrase.is_empty() {
-            app.status = Some("Enter a passphrase first.".to_owned());
+            app.status = Some(t("Enter a passphrase first.").to_owned());
             return;
         }
         tasks::Lock::Passphrase(SecretString::from(app.files.passphrase.clone()))
     } else {
         let strings = collect_recipients(app);
         if strings.is_empty() {
-            app.status = Some("Pick or paste at least one recipient first.".to_owned());
+            app.status = Some(t("Pick or paste at least one recipient first.").to_owned());
             return;
         }
         match agepony_core::recipient::parse_all(&strings) {
             Ok(recipients) => tasks::Lock::Recipients(recipients),
             Err(e) => {
-                app.status = Some(e.to_string());
+                app.status = Some(crate::i18n::err(&e));
                 return;
             }
         }
@@ -302,20 +315,21 @@ fn run_open(app: &mut App, ctx: &egui::Context) {
     let unlock = match app.files.source {
         DecryptSource::Passphrase => {
             if app.files.open_passphrase.is_empty() {
-                app.status = Some("Enter the file's passphrase first.".to_owned());
+                app.status = Some(t("Enter the file's passphrase first.").to_owned());
                 return;
             }
             tasks::Unlock::Passphrase(SecretString::from(app.files.open_passphrase.clone()))
         }
         DecryptSource::Active => {
             let Some(entry) = app.store.active().cloned() else {
-                app.status = Some("No active identity. Set one on the Identities tab.".to_owned());
+                app.status =
+                    Some(t("No active identity. Set one on the Identities tab.").to_owned());
                 return;
             };
             if entry.encrypted && identity_passphrase.is_none() {
-                app.status = Some(format!(
-                    "{} is passphrase protected. Enter its passphrase.",
-                    entry.label
+                app.status = Some(tf(
+                    "{0} is passphrase protected. Enter its passphrase.",
+                    &[&entry.label],
                 ));
                 return;
             }
@@ -326,7 +340,7 @@ fn run_open(app: &mut App, ctx: &egui::Context) {
         }
         DecryptSource::File => {
             if app.files.identity_files.is_empty() {
-                app.status = Some("Choose an identity file first.".to_owned());
+                app.status = Some(t("Choose an identity file first.").to_owned());
                 return;
             }
             tasks::Unlock::Identities {
@@ -359,17 +373,18 @@ fn seal_options(app: &mut App, ui: &mut egui::Ui) {
             ui.scope(|ui| {
                 ui.set_max_width(260.0);
                 let selected = usize::from(app.files.use_passphrase);
-                if let Some(i) = theme::segmented(ui, &["Recipients", "Passphrase"], selected) {
+                if let Some(i) = theme::segmented(ui, &[t("Recipients"), t("Passphrase")], selected)
+                {
                     app.files.use_passphrase = i == 1;
                 }
             });
             ui.add_space(theme::space::LG);
-            ui.checkbox(&mut app.files.armor, "ASCII armor");
+            ui.checkbox(&mut app.files.armor, t("ASCII armor"));
             // Bundling only means something for more than one file.
             if count(app, FileAction::Seal) > 1 {
                 ui.add_space(theme::space::LG);
-                ui.checkbox(&mut app.files.bundle, "Bundle into one archive")
-                    .on_hover_text("Pack all the files into a single .tar.age");
+                ui.checkbox(&mut app.files.bundle, t("Bundle into one archive"))
+                    .on_hover_text(t("Pack all the files into a single .tar.age"));
             }
         });
         ui.add_space(theme::space::SM);
@@ -378,7 +393,7 @@ fn seal_options(app: &mut App, ui: &mut egui::Ui) {
             ui.add(
                 egui::TextEdit::singleline(&mut app.files.passphrase)
                     .password(true)
-                    .hint_text("Passphrase")
+                    .hint_text(t("Passphrase"))
                     .desired_width(280.0),
             );
         } else {
@@ -399,19 +414,19 @@ fn seal_options(app: &mut App, ui: &mut egui::Ui) {
 
 /// The Hide file name switch and, while it is on, the outer name field.
 fn hide_name_options(app: &mut App, ui: &mut egui::Ui) {
-    ui.checkbox(&mut app.files.hide_name, "Hide file name")
-        .on_hover_text(
+    ui.checkbox(&mut app.files.hide_name, t("Hide file name"))
+        .on_hover_text(t(
             "Save the encrypted file under a name that gives nothing away. The real name \
              goes inside the file and comes back when it is decrypted.",
-        );
+        ));
     if !app.files.hide_name {
         return;
     }
     ui.horizontal(|ui| {
-        ui.label("Save as");
+        ui.label(t("Save as"));
         ui.add(
             egui::TextEdit::singleline(&mut app.files.outer_name)
-                .hint_text("blank for a random name")
+                .hint_text(t("blank for a random name"))
                 .desired_width(220.0),
         );
         ui.weak(".age");
@@ -419,23 +434,23 @@ fn hide_name_options(app: &mut App, ui: &mut egui::Ui) {
     let several = count(app, FileAction::Seal) > 1 && !app.files.bundle;
     let typed = !app.files.outer_name.trim().is_empty();
     ui.weak(match (typed, several) {
-        (true, true) => "Each file gets this name with a number: name-1.age, name-2.age.",
-        (true, false) => "The real name is kept inside the encrypted file.",
-        (false, true) => "Each file gets its own random name. The real names are kept inside.",
-        (false, false) => "The file gets a random name. The real name is kept inside.",
+        (true, true) => t("Each file gets this name with a number: name-1.age, name-2.age."),
+        (true, false) => t("The real name is kept inside the encrypted file."),
+        (false, true) => t("Each file gets its own random name. The real names are kept inside."),
+        (false, false) => t("The file gets a random name. The real name is kept inside."),
     });
-    ui.weak(
+    ui.weak(t(
         "AgePony puts the real name back on decrypt. Plain age opens the file too, \
          under the name you see here.",
-    );
+    ));
 }
 
 fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     if app.book.entries.is_empty() {
-        ui.weak(
+        ui.weak(t(
             "The recipient book is empty. Generate an identity, or add recipients \
              on the Recipients tab, or paste one below.",
-        );
+        ));
     } else {
         let entries: Vec<_> = app.book.sorted().into_iter().cloned().collect();
         for entry in entries {
@@ -449,7 +464,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 if entry.is_own() {
-                    theme::capsule(ui, "Yours", theme::ACCENT);
+                    theme::capsule(ui, t("Yours"), theme::ACCENT);
                 }
                 if agepony_core::recipient::parse(&entry.recipient)
                     .is_ok_and(|p| p.kind.is_post_quantum())
@@ -467,7 +482,10 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::TIGHT);
     ui.add(
         egui::TextEdit::multiline(&mut app.files.extra)
-            .hint_text("Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… or ssh-ed25519 …")
+            .hint_text(t(
+                "Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… \
+                 or ssh-ed25519 …",
+            ))
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
@@ -476,21 +494,21 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     // mixed-recipient rule, which is otherwise a surprise at run time.
     let strings = collect_recipients(app);
     if strings.is_empty() {
-        ui.weak("No recipients selected.");
+        ui.weak(t("No recipients selected."));
     } else {
         match agepony_core::recipient::parse_all(&strings) {
             Ok(parsed) => {
                 if parsed.iter().all(|p| p.kind.is_post_quantum()) {
                     ui.colored_label(
                         theme::PQ_BADGE,
-                        format!("◆ {} recipient(s), all quantum-safe", parsed.len()),
+                        tf("◆ {0} recipient(s), all quantum-safe", &[&parsed.len()]),
                     );
                 } else {
-                    ui.weak(format!("{} recipient(s)", parsed.len()));
+                    ui.weak(tf("{0} recipient(s)", &[&parsed.len()]));
                 }
             }
             Err(e) => {
-                ui.colored_label(theme::danger_ink(ui), e.to_string());
+                ui.colored_label(theme::danger_ink(ui), crate::i18n::err(&e));
             }
         }
     }
@@ -499,9 +517,9 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
 fn open_options(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         const SOURCES: [(DecryptSource, &str); 3] = [
-            (DecryptSource::Active, "My identity"),
-            (DecryptSource::File, "Identity file"),
-            (DecryptSource::Passphrase, "Passphrase"),
+            (DecryptSource::Active, k("My identity")),
+            (DecryptSource::File, k("Identity file")),
+            (DecryptSource::Passphrase, k("Passphrase")),
         ];
         ui.scope(|ui| {
             ui.set_max_width(390.0);
@@ -509,7 +527,7 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 .iter()
                 .position(|(s, _)| *s == app.files.source)
                 .unwrap_or(0);
-            let labels: Vec<&str> = SOURCES.iter().map(|(_, l)| *l).collect();
+            let labels: Vec<&str> = SOURCES.iter().map(|&(_, l)| t(l)).collect();
             if let Some(i) = theme::segmented(ui, &labels, selected) {
                 if let Some((source, _)) = SOURCES.get(i) {
                     app.files.source = *source;
@@ -523,7 +541,7 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 let Some(entry) = app.store.active().cloned() else {
                     ui.colored_label(
                         theme::danger_ink(ui),
-                        "No active identity. Generate or import one on the Identities tab.",
+                        t("No active identity. Generate or import one on the Identities tab."),
                     );
                     return;
                 };
@@ -535,7 +553,7 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 });
                 if entry.encrypted {
                     ui.horizontal(|ui| {
-                        ui.label("Passphrase for this identity");
+                        ui.label(t("Passphrase for this identity"));
                         ui.add(
                             egui::TextEdit::singleline(&mut app.files.identity_passphrase)
                                 .password(true)
@@ -545,7 +563,7 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
             DecryptSource::File => {
-                if theme::secondary_button(ui, "Choose identity file…").clicked() {
+                if theme::secondary_button(ui, t("Choose identity file…")).clicked() {
                     if let Some(files) = rfd::FileDialog::new().pick_files() {
                         app.files.identity_files = files;
                     }
@@ -558,7 +576,7 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 });
                 if any_encrypted {
                     ui.horizontal(|ui| {
-                        ui.label("Passphrase for the identity file");
+                        ui.label(t("Passphrase for the identity file"));
                         ui.add(
                             egui::TextEdit::singleline(&mut app.files.identity_passphrase)
                                 .password(true)
@@ -571,18 +589,18 @@ fn open_options(app: &mut App, ui: &mut egui::Ui) {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.files.open_passphrase)
                         .password(true)
-                        .hint_text("Passphrase")
+                        .hint_text(t("Passphrase"))
                         .desired_width(280.0),
                 );
             }
         }
         ui.add_space(theme::space::SM);
-        ui.checkbox(&mut app.files.unpack, "Unpack folders")
-            .on_hover_text(
+        ui.checkbox(&mut app.files.unpack, t("Unpack folders"))
+            .on_hover_text(t(
                 "When a decrypted file is a folder archive, put its files in a new folder \
                  next to it. Nothing that is already there is replaced. Turn this off to \
                  keep the archive as one .tar file.",
-            );
+            ));
     });
 }
 
@@ -655,7 +673,7 @@ fn rows(app: &mut App, ui: &mut egui::Ui, action: FileAction) {
             .get(i)
             .and_then(|q| q.path.file_name())
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
-        ui.weak(format!("Signature on {name}"));
+        ui.weak(tf("Signature on {0}", &[&name]));
         super::signature::show(app, ui, &check, &format!("file-{i}"), saved.as_deref());
         ui.add_space(theme::space::SM);
     }
@@ -713,14 +731,14 @@ fn row_presentation(
 /// until the file is written.
 fn pending_detail(row: &QueuedFile, hiding: bool) -> String {
     let target = match row.action {
-        FileAction::Seal if hiding => "a file with its name hidden".to_owned(),
+        FileAction::Seal if hiding => t("a file with its name hidden").to_owned(),
         FileAction::Seal if row.path.is_dir() => {
             let mut n = row.path.file_name().map_or_else(
                 || row.path.display().to_string(),
                 |n| n.to_string_lossy().into_owned(),
             );
             n.push_str(".tar.age");
-            return format!("folder → {n}");
+            return tf("folder → {0}", &[&n]);
         }
         FileAction::Seal => {
             let mut n = row.path.file_name().map_or_else(
@@ -747,9 +765,15 @@ fn pending_detail(row: &QueuedFile, hiding: bool) -> String {
 /// Bytes as people read them. Binary units, one decimal above KB.
 #[must_use]
 pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    const UNITS: [&str; 5] = [
+        k("{0} B"),
+        k("{0} KiB"),
+        k("{0} MiB"),
+        k("{0} GiB"),
+        k("{0} TiB"),
+    ];
     if bytes < 1024 {
-        return format!("{bytes} B");
+        return tf("{0} B", &[&bytes]);
     }
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64;
@@ -758,7 +782,8 @@ pub fn human_size(bytes: u64) -> String {
         value /= 1024.0;
         unit += 1;
     }
-    format!("{value:.1} {}", UNITS[unit])
+    let value = format!("{value:.1}");
+    crate::i18n::fill(t(UNITS[unit]), &[&value])
 }
 
 fn count(app: &App, action: FileAction) -> usize {

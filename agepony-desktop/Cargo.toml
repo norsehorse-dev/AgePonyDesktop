@@ -76,6 +76,12 @@ qrcode = { version = "0.14.1", default-features = false }
 # Reading a QR code out of a screenshot or a scan (3.0.0: a phone's receive
 # code, a paper backup). Both decode in memory; neither touches a network.
 rqrr = { version = "0.10", default-features = false }
+# The system language, for the first launch (3.0.0). Reads the OS setting;
+# no network.
+sys-locale = "0.3"
+# Checks that a system font file is a font before it is handed to egui, and
+# in the tests that every catalog can be drawn.
+ttf-parser = "0.25.1"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # The window handle, for screen-capture protection (3.0.0, platform.rs).
 raw-window-handle = "0.6"
@@ -90,6 +96,3 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation"] }
-
-[dev-dependencies]
-ttf-parser = "0.25.1"

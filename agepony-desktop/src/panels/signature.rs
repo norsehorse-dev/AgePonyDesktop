@@ -2,12 +2,13 @@
 //! turned out to be (3.0.0, P3). Shared by the Files and Text screens.
 
 use crate::app::App;
+use crate::i18n::{t, tf};
 use crate::{tasks, theme};
 use age::secrecy::SecretString;
 use agepony_core::decrypt::SignatureCheck;
 use agepony_core::signing;
 
-/// The "Sign with" row: none, or one of the signing keys, plus the key's
+/// The t("Sign with") row: none, or one of the signing keys, plus the key's
 /// passphrase when it is protected.
 pub fn sign_with_picker(
     app: &App,
@@ -18,7 +19,9 @@ pub fn sign_with_picker(
 ) {
     let entries = app.signing_store.entries();
     if entries.is_empty() {
-        ui.weak("To sign as well, add an SSH signing key under Identities > SSHSIG.");
+        ui.weak(t(
+            "To sign as well, add an SSH signing key under Identities > SSHSIG.",
+        ));
         return;
     }
     // Drop a selection whose key was deleted since.
@@ -32,15 +35,15 @@ pub fn sign_with_picker(
         .as_ref()
         .and_then(|id| entries.iter().find(|e| &e.id == id))
         .map_or_else(
-            || "Don't sign".to_owned(),
+            || t("Don't sign").to_owned(),
             |e| format!("{} ({})", e.label, e.kind.label()),
         );
     ui.horizontal(|ui| {
-        ui.label("Sign with");
+        ui.label(t("Sign with"));
         egui::ComboBox::from_id_salt(("sign-with", salt))
             .selected_text(current)
             .show_ui(ui, |ui| {
-                ui.selectable_value(key_id, None, "Don't sign");
+                ui.selectable_value(key_id, None, t("Don't sign"));
                 for e in entries {
                     ui.selectable_value(
                         key_id,
@@ -56,7 +59,7 @@ pub fn sign_with_picker(
     {
         if entry.encrypted {
             ui.horizontal(|ui| {
-                ui.label("Passphrase for this signing key");
+                ui.label(t("Passphrase for this signing key"));
                 ui.add(
                     egui::TextEdit::singleline(passphrase)
                         .password(true)
@@ -64,10 +67,10 @@ pub fn sign_with_picker(
                 );
             });
         }
-        ui.weak(
+        ui.weak(t(
             "The signature goes inside the encrypted file: only someone who can open it \
              sees who signed it, and plain age still opens it.",
-        );
+        ));
     }
 }
 
@@ -88,9 +91,9 @@ pub fn sign_key(
         return Ok(None);
     };
     if entry.encrypted && passphrase.is_empty() {
-        return Err(format!(
-            "{} is passphrase protected. Enter its passphrase to sign.",
-            entry.label
+        return Err(tf(
+            "{0} is passphrase protected. Enter its passphrase to sign.",
+            &[&entry.label],
         ));
     }
     Ok(Some(tasks::SignKey {
@@ -121,7 +124,7 @@ pub fn judge(app: &App, check: &SignatureCheck) -> Judged {
     match check {
         SignatureCheck::Unsigned => Judged::Unsigned,
         SignatureCheck::Unreadable(why) => {
-            Judged::Bad(format!("The signature can't be read: {why}"))
+            Judged::Bad(tf("The signature can't be read: {0}", &[why]))
         }
         SignatureCheck::Checked { verdict, .. } => {
             if !verdict.valid {
@@ -136,13 +139,10 @@ pub fn judge(app: &App, check: &SignatureCheck) -> Judged {
                         return Judged::Trusted(s.name.clone());
                     }
                 }
-                return Judged::Bad(format!(
-                    "The signature does not verify: {}",
-                    verdict
-                        .reason
-                        .clone()
-                        .unwrap_or_else(|| "unknown reason".to_owned())
-                ));
+                return Judged::Bad(match &verdict.reason {
+                    Some(reason) => tf("The signature does not verify: {0}", &[reason]),
+                    None => t("The signature does not verify: unknown reason").to_owned(),
+                });
             }
             if let Some(own) = app
                 .signing_store
@@ -150,7 +150,7 @@ pub fn judge(app: &App, check: &SignatureCheck) -> Judged {
                 .iter()
                 .find(|e| e.public_wire().as_deref() == Some(verdict.signer_wire.as_slice()))
             {
-                return Judged::Trusted(format!("{} (your key)", own.label));
+                return Judged::Trusted(tf("{0} (your key)", &[&own.label]));
             }
             if let Some(s) = app.signers.matching(&verdict.signer_wire) {
                 return match s.refusal(verdict) {
@@ -186,24 +186,26 @@ pub fn show(
         match &judged {
             Judged::Unsigned => {}
             Judged::Trusted(name) => {
-                ui.colored_label(theme::ACCENT, format!("✓ Signed by {name}"));
+                ui.colored_label(theme::ACCENT, tf("✓ Signed by {0}", &[name]));
             }
             Judged::Refused(name, why) => {
                 ui.colored_label(
                     theme::danger_ink(ui),
-                    format!("⚠ Signed by {name}, but not accepted: {why}."),
+                    tf("⚠ Signed by {0}, but not accepted: {1}.", &[name, why]),
                 );
             }
             Judged::Unknown(_, fp) => {
                 ui.colored_label(
                     theme::PQ_BADGE,
-                    "✓ Valid signature, but the signer is not in your trusted list.",
+                    t("✓ Valid signature, but the signer is not in your trusted list."),
                 );
                 ui.add(egui::Label::new(egui::RichText::new(fp).monospace().size(11.0)).wrap());
             }
             Judged::Bad(why) => {
                 ui.colored_label(theme::danger_ink(ui), format!("⚠ {why}"));
-                ui.weak("The file was still decrypted. Don't treat it as coming from anyone in particular.");
+                ui.weak(t(
+                    "The file was still decrypted. Don't treat it as coming from anyone in particular.",
+                ));
             }
         }
         if let Some(c) = covers {
@@ -221,12 +223,14 @@ pub fn show(
             if let (Some(inner), Some(saved)) = (inner, saved_as) {
                 if inner != saved {
                     let note = if covered {
-                        format!(
-                            "Original name inside the signed file: {inner} (covered by the signature). It was saved as {saved}."
+                        tf(
+                            "Original name inside the signed file: {0} (covered by the signature). It was saved as {1}.",
+                            &[inner, &saved],
                         )
                     } else {
-                        format!(
-                            "Original name inside the signed file: {inner} (not covered by the signature). It was saved as {saved}."
+                        tf(
+                            "Original name inside the signed file: {0} (not covered by the signature). It was saved as {1}.",
+                            &[inner, &saved],
                         )
                     };
                     ui.colored_label(
@@ -246,10 +250,11 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(name)
-                        .hint_text("A name for them, e.g. alice@example.com")
+                        .hint_text(t("A name for them, e.g. alice@example.com"))
                         .desired_width(260.0),
                 );
-                add = theme::primary_button_enabled(ui, "Trust", !name.trim().is_empty()).clicked();
+                add = theme::primary_button_enabled(ui, t("Trust"), !name.trim().is_empty())
+                    .clicked();
             });
             if add {
                 let name = name.trim().to_owned();
@@ -261,9 +266,9 @@ pub fn show(
                     Ok(_) => {
                         app.save_signers();
                         app.verdict_names.remove(salt);
-                        app.status = Some(format!("{name} added to your trusted signers."));
+                        app.status = Some(tf("{0} added to your trusted signers.", &[&name]));
                     }
-                    Err(e) => app.status = Some(e.to_string()),
+                    Err(e) => app.status = Some(crate::i18n::err(&e)),
                 }
             }
         }

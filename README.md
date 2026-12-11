@@ -58,14 +58,14 @@ AgePonyDesktop/
 │       ├── properties.rs       proptest: what holds for any input, not just ours
 │       └── vault_invariant.rs  the store/book invariant under random sequences
 │       ├── interop.rs          round trips against rage or age on PATH
-│       ├── no_network.rs       asserts no networking crate in the tree
+│       ├── no_network.rs       no networking crate; sockets only in transfer.rs
 │       └── fixtures/           binary fixtures shared with the Android repo
 └── agepony-desktop/
     └── src/
         ├── main.rs             eframe bootstrap
         ├── app.rs              the App struct — all persistent UI state
         ├── tasks.rs            worker thread + channel + cancellation
-        ├── mark.rs             the shield and horse as vector meshes
+        ├── mark.rs             the padlock and horse as vector meshes
         ├── qr.rs               QR codes for the porting flow
         ├── theme.rs            the design system: palette, fonts, components
         └── panels/             files, text, sign, identities, recipients, settings
@@ -91,7 +91,7 @@ AgePonyDesktop/
 - Drag and drop, multi-file batches with per-file results, keyboard shortcuts,
   remembered window size and preferences
 - The NorseHorse design system: brand palette and components ported from iOS,
-  Inter and JetBrains Mono embedded, the shield drawn as vector geometry
+  Inter and JetBrains Mono embedded, the mark drawn as vector geometry
 - The GUI shell: sidebar, encrypt and decrypt panels, file dialogs, progress bar
 - Encrypt and decrypt pasted text, not just files, from the Text screen. The
   decrypted text is held in a zeroizing buffer and cleared on leaving the screen
@@ -172,11 +172,11 @@ deliberate departures are documented in the module: there is no blur (egui has
 none, and the desktop never displays a secret anyway), and spacing is tighter
 because a pointer does not need thumb-sized targets.
 
-`mark.rs` holds the shield and horse **traced out of the app icon into polygon
-meshes**, triangulated ahead of time. That means the mark is crisp at any size,
+`mark.rs` holds the padlock and horse **traced out of the app icon into polygon
+meshes** (`tools/trace-mark.py`), triangulated ahead of time. That means the mark is crisp at any size,
 tintable, and usable as a real design element rather than a pasted-in raster:
-the sidebar lockup, the drag-and-drop overlay where the shield fills with the
-brand gradient, the ghosted shield behind empty states, and the window icon —
+the sidebar lockup, the drag-and-drop overlay where the lock fills with the
+brand gradient, the ghosted mark behind empty states, and the window icon —
 which is rasterised at startup from the same vertex data, so it can never drift
 from what is drawn on screen.
 
@@ -191,6 +191,30 @@ quietly: it renders as an empty box that survives all the way to a screenshot.
 `theme::GLYPHS` declares every non-ASCII character the UI draws, and two tests
 close the loop — one checks the shipped fonts can draw everything declared, the
 other scans string literals for anything rendered but undeclared.
+
+## Languages
+
+The interface is in English, German, Spanish, French, Italian, Brazilian
+Portuguese, Russian, Ukrainian and Simplified Chinese, switched live from
+Settings. The key for every string is its English text (`i18n::t("Open")`), and
+the catalogs are flat JSON files in `agepony-desktop/lang/`.
+
+`tests/catalog.rs` keeps them honest so nobody has to notice a half-translated
+screen by eye: every string the code shows must be in every catalog with the
+same placeholders, and a sentence typed into a panel without going through
+`i18n` fails the tests. After changing a string, run that test once with
+`AGEPONY_UPDATE_CATALOG=1` to refresh `lang/keys.json`, then add the
+translations.
+
+Cyrillic comes from Cyrillic cuts of the same two faces. Chinese uses a subset
+of Noto Sans SC holding exactly the characters the catalog needs
+(`tools/make-cjk-subset.py`, re-run when the Chinese catalog changes), with the
+system's own CJK font behind it for file names and typed text. A test checks
+every character of every catalog against the shipped fonts.
+
+Persian and Arabic, which the phones have, are not here yet: egui shapes
+Arabic letters but does not lay out right-to-left paragraphs, so wrapped text
+would come out in the wrong order. The command line stays in English.
 
 ## Keyboard
 
@@ -258,8 +282,12 @@ bespoke wrapper.
 **No `unwrap` on user input.** `agepony-core` denies `clippy::unwrap_used`,
 `expect_used` and `panic` in production paths; tests opt out explicitly.
 
-**No network.** `no_network.rs` fails the build if a networking crate appears
-anywhere in either dependency tree.
+**No network, with one door.** `no_network.rs` fails the build if a networking
+crate appears anywhere in either dependency tree. The one place a socket is
+opened is `agepony-core/src/transfer.rs`: the local-network route of a key
+transfer, which listens only while the Receive keys screen is open and only
+ever connects to private-range addresses. The same test fails if any other
+file reaches for `std::net`.
 
 **`panic = "abort"` in release.** A panic mid-decrypt should kill the process
 rather than unwind through code holding plaintext.

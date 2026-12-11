@@ -18,6 +18,7 @@
 //! information density, so spacing is tighter and lists are lists rather than
 //! stacked cards-of-one.
 
+use crate::i18n::t;
 use crate::mark;
 use egui::{
     Color32, Context, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Mesh, Pos2,
@@ -124,6 +125,53 @@ pub fn install(ctx: &Context) {
     ctx.options_mut(|o| o.warn_on_id_clash = cfg!(debug_assertions));
 }
 
+const UI_CYRILLIC: &str = "InterCyrillic";
+const UI_CYRILLIC_SEMIBOLD: &str = "InterSemiBoldCyrillic";
+const MONO_CYRILLIC: &str = "JetBrainsMonoCyrillic";
+const UI_CJK: &str = "NotoSansSC";
+const SYSTEM_CJK: &str = "SystemCJK";
+
+/// The system's Chinese font, if one is in a place this knows to look.
+///
+/// Read from disk once at startup. Nothing is installed or downloaded: if no
+/// file is found, characters outside the built-in set show as boxes, as they
+/// did before 3.0.0.
+fn system_cjk_font() -> Option<FontData> {
+    // A font collection holds several faces; index 0 is the regular weight of
+    // the first family in every file listed here.
+    const CANDIDATES: &[&str] = &[
+        // macOS
+        "/System/Library/Fonts/PingFang.ttc",
+        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+        "/System/Library/Fonts/STHeiti Light.ttc",
+        "/Library/Fonts/Arial Unicode.ttf",
+        // Windows
+        "C:\\Windows\\Fonts\\msyh.ttc",
+        "C:\\Windows\\Fonts\\simhei.ttf",
+        "C:\\Windows\\Fonts\\simsun.ttc",
+        // Linux
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+        "/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc",
+    ];
+    // A font file is tens of megabytes at most; anything far past that is not
+    // one, and is not worth reading into memory to find out.
+    const MAX: u64 = 96 * 1024 * 1024;
+    CANDIDATES.iter().find_map(|path| {
+        let path = std::path::Path::new(path);
+        let size = std::fs::metadata(path).ok()?.len();
+        if size == 0 || size > MAX {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
+        // Only a file that parses as a font is handed on.
+        ttf_parser::Face::parse(&bytes, 0).ok()?;
+        Some(FontData::from_owned(bytes))
+    })
+}
+
 /// Embed Inter and JetBrains Mono.
 ///
 /// Both are subset to Latin plus the symbols this UI draws, which takes the
@@ -159,18 +207,67 @@ fn install_fonts(ctx: &Context) {
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
     }
 
+    // The other scripts the interface is translated into (3.0.0): Cyrillic
+    // cuts of the same faces, and the Chinese characters the catalog uses.
+    // They sit behind the Latin faces as fallbacks, so Latin text is drawn
+    // exactly as before.
+    for (name, bytes) in [
+        (
+            UI_CYRILLIC,
+            &include_bytes!("../assets/fonts/Inter-Regular-cyrillic.ttf")[..],
+        ),
+        (
+            UI_CYRILLIC_SEMIBOLD,
+            &include_bytes!("../assets/fonts/Inter-SemiBold-cyrillic.ttf")[..],
+        ),
+        (
+            MONO_CYRILLIC,
+            &include_bytes!("../assets/fonts/JetBrainsMono-Regular-cyrillic.ttf")[..],
+        ),
+        (
+            UI_CJK,
+            &include_bytes!("../assets/fonts/NotoSansSC-subset.ttf")[..],
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
+    }
+    // The built-in Chinese font only holds what the interface itself says. A
+    // file name or a note can hold any character, so the system's own CJK
+    // font goes last in every family when there is one.
+    let system_cjk = system_cjk_font().map(|data| {
+        fonts
+            .font_data
+            .insert(SYSTEM_CJK.to_owned(), Arc::new(data));
+        SYSTEM_CJK.to_owned()
+    });
+
     // Insert ours at the front of each family; egui's defaults stay behind as
     // the fallback chain.
     if let Some(p) = fonts.families.get_mut(&FontFamily::Proportional) {
         p.insert(0, UI_FONT.to_owned());
+        p.insert(1, UI_CYRILLIC.to_owned());
+        p.insert(2, UI_CJK.to_owned());
+        p.extend(system_cjk.clone());
     }
     if let Some(m) = fonts.families.get_mut(&FontFamily::Monospace) {
         m.insert(0, MONO_FONT.to_owned());
+        m.insert(1, MONO_CYRILLIC.to_owned());
+        m.insert(2, UI_CJK.to_owned());
+        m.extend(system_cjk.clone());
     }
-    fonts.families.insert(
-        FontFamily::Name(UI_FONT_SEMIBOLD.into()),
-        vec![UI_FONT_SEMIBOLD.to_owned(), UI_FONT.to_owned()],
-    );
+    let mut semibold = vec![
+        UI_FONT_SEMIBOLD.to_owned(),
+        UI_CYRILLIC_SEMIBOLD.to_owned(),
+        UI_FONT.to_owned(),
+        UI_CYRILLIC.to_owned(),
+        UI_CJK.to_owned(),
+    ];
+    semibold.extend(system_cjk);
+    fonts
+        .families
+        .insert(FontFamily::Name(UI_FONT_SEMIBOLD.into()), semibold);
 
     // Icons get a family of their own rather than being appended to the
     // proportional chain. Sharing a family would let a missing icon silently
@@ -452,8 +549,8 @@ pub fn draw_mark(ui: &Ui, rect: Rect, shield_colour: Color32, horse_colour: Colo
     let painter = ui.painter();
     painter.add(mesh_in(
         rect,
-        &mark::SHIELD_VERTS,
-        &mark::SHIELD_INDICES,
+        &mark::LOCK_VERTS,
+        &mark::LOCK_INDICES,
         shield_colour,
     ));
     painter.add(mesh_in(
@@ -476,7 +573,7 @@ pub fn draw_gradient_mark(painter: &egui::Painter, rect: Rect) {
     // share of the ramp, so the gradient follows the shield's shape rather than
     // being clipped to a box around it.
     let mut mesh = Mesh::default();
-    for v in &mark::SHIELD_VERTS {
+    for v in &mark::LOCK_VERTS {
         let t = (v[0] + v[1]) / 2.0;
         let colour = if t < 0.5 {
             lerp_colour(CYAN_LIGHT, TEAL_CORE, t * 2.0)
@@ -488,7 +585,7 @@ pub fn draw_gradient_mark(painter: &egui::Painter, rect: Rect) {
             colour,
         );
     }
-    for tri in mark::SHIELD_INDICES.chunks_exact(3) {
+    for tri in mark::LOCK_INDICES.chunks_exact(3) {
         mesh.add_triangle(tri[0], tri[1], tri[2]);
     }
     painter.add(Shape::mesh(mesh));
@@ -630,7 +727,7 @@ pub fn section(ui: &mut Ui, text: &str) {
 /// portable equivalent glyph, so the desktop uses ◆ — same colour, same capsule,
 /// same words.
 pub fn pq_badge(ui: &mut Ui) {
-    capsule(ui, "◆ Quantum-safe", PQ_BADGE);
+    capsule(ui, t("◆ Quantum-safe"), PQ_BADGE);
 }
 
 /// The badge for a passphrase-protected identity.
@@ -639,7 +736,7 @@ pub fn pq_badge(ui: &mut Ui) {
 /// and from egui's fallbacks — so it renders as a tofu box. Words are clearer
 /// than a mystery square anyway.
 pub fn passphrase_badge(ui: &mut Ui) {
-    capsule(ui, "Passphrase", ui.visuals().weak_text_color());
+    capsule(ui, t("Passphrase"), ui.visuals().weak_text_color());
 }
 
 /// A small tinted capsule, the iOS badge shape.
@@ -869,7 +966,7 @@ pub fn queue_row(
                         )
                         .sense(Sense::click()),
                     )
-                    .on_hover_text("Remove from the queue")
+                    .on_hover_text(t("Remove from the queue"))
                     .clicked()
                 {
                     response.dismissed = true;
@@ -878,7 +975,7 @@ pub fn queue_row(
                 match state {
                     RowState::Queued => {
                         ui.label(
-                            RichText::new("queued")
+                            RichText::new(t("queued"))
                                 .font(FontId::new(11.0, FontFamily::Monospace))
                                 .color(ui.visuals().weak_text_color()),
                         );
@@ -907,14 +1004,14 @@ pub fn queue_row(
                     }
                     RowState::Done => {
                         ui.label(
-                            RichText::new("done")
+                            RichText::new(t("done"))
                                 .font(FontId::new(11.0, FontFamily::Monospace))
                                 .color(TEAL_CORE),
                         );
                     }
                     RowState::Failed => {
                         ui.label(
-                            RichText::new("failed")
+                            RichText::new(t("failed"))
                                 .font(FontId::new(11.0, FontFamily::Monospace))
                                 .color(danger_ink(ui)),
                         );
@@ -930,7 +1027,7 @@ pub fn queue_row(
             inner.response.id.with("queue-row"),
             Sense::click(),
         );
-        if sense.on_hover_text("Show in folder").clicked() {
+        if sense.on_hover_text(t("Show in folder")).clicked() {
             response.opened = true;
         }
     }
@@ -963,21 +1060,21 @@ pub fn drop_zone(ui: &mut Ui, hot: bool) -> bool {
                 ui.label(icon_text(icon::FILE_LOCK, 44.0).color(TEAL_CORE));
                 ui.add_space(space::LG);
                 ui.label(
-                    RichText::new("Drop files here")
+                    RichText::new(t("Drop files here"))
                         .font(semibold(18.0))
                         .color(ink(ui)),
                 );
                 ui.add_space(space::SM);
                 ui.label(
-                    RichText::new(
+                    RichText::new(t(
                         "An .age file opens. Anything else gets sealed. Drop a mix \
                          and AgePony sorts them into two groups.",
-                    )
+                    ))
                     .font(FontId::proportional(13.0))
                     .color(ui.visuals().weak_text_color()),
                 );
                 ui.add_space(space::LG);
-                clicked = primary_button(ui, "Choose files…").clicked();
+                clicked = primary_button(ui, t("Choose files…")).clicked();
             });
         });
     clicked
@@ -1398,7 +1495,7 @@ pub fn key_block(ui: &mut Ui, label: Option<&str>, value: &str) -> bool {
         });
 
         ui.horizontal(|ui| {
-            if secondary_button(ui, "Copy").clicked() {
+            if secondary_button(ui, t("Copy")).clicked() {
                 ui.ctx().copy_text(value.to_owned());
                 copied = true;
             }
@@ -1557,6 +1654,72 @@ mod tests {
     }
 
     #[test]
+    fn every_catalog_can_be_drawn() {
+        // A translation is only as good as the fonts behind it: a character
+        // none of the shipped faces holds is a box on screen. Every character
+        // of every catalog, and every language's own name, has to be in one
+        // of the faces of the family it is drawn in.
+        let chain = |files: &[&[u8]]| -> Vec<ttf_parser::Face<'static>> {
+            files
+                .iter()
+                .map(|b| {
+                    let leaked: &'static [u8] = Box::leak(b.to_vec().into_boxed_slice());
+                    ttf_parser::Face::parse(leaked, 0).expect("readable font")
+                })
+                .collect()
+        };
+        let regular = chain(&[
+            include_bytes!("../assets/fonts/Inter-Regular-subset.ttf"),
+            include_bytes!("../assets/fonts/Inter-Regular-cyrillic.ttf"),
+            include_bytes!("../assets/fonts/NotoSansSC-subset.ttf"),
+        ]);
+        let semibold = chain(&[
+            include_bytes!("../assets/fonts/Inter-SemiBold-subset.ttf"),
+            include_bytes!("../assets/fonts/Inter-SemiBold-cyrillic.ttf"),
+            include_bytes!("../assets/fonts/Inter-Regular-subset.ttf"),
+            include_bytes!("../assets/fonts/NotoSansSC-subset.ttf"),
+        ]);
+        let mut missing: Vec<String> = Vec::new();
+        for lang in crate::i18n::LANGS {
+            let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lang");
+            let text = if lang.code == "en" {
+                String::new()
+            } else {
+                std::fs::read_to_string(dir.join(format!("{}.json", lang.code)))
+                    .expect("read catalog")
+            };
+            let catalog: std::collections::HashMap<String, String> = if text.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                serde_json::from_str(&text).expect("catalog is JSON")
+            };
+            let mut chars: std::collections::BTreeSet<char> =
+                catalog.values().flat_map(|v| v.chars()).collect();
+            chars.extend(lang.name.chars());
+            for c in chars {
+                if c.is_control() {
+                    continue;
+                }
+                for (family, faces) in [("regular", &regular), ("semibold", &semibold)] {
+                    if !faces.iter().any(|f| f.glyph_index(c).is_some()) {
+                        missing.push(format!(
+                            "{} {family}: {c:?} (U+{:04X})",
+                            lang.code, c as u32
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            missing.is_empty(),
+            "{} characters in the catalogs have no glyph in the shipped fonts (for Chinese, \
+             re-run tools/make-cjk-subset.py):\n{}",
+            missing.len(),
+            missing.join("\n")
+        );
+    }
+
+    #[test]
     fn no_source_string_draws_an_undeclared_symbol() {
         // The other half of the contract. `every_symbol_the_ui_draws_exists_in_
         // the_shipped_fonts` proves the declared list is covered; this proves
@@ -1579,6 +1742,11 @@ mod tests {
                     continue;
                 }
                 if path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                // The language names in `i18n.rs` are in other scripts on
+                // purpose; `every_catalog_can_be_drawn` covers them.
+                if path.file_name().is_some_and(|n| n == "i18n.rs") {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).expect("read source");

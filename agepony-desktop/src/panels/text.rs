@@ -11,22 +11,25 @@
 //! rather than through the worker.
 
 use crate::app::{App, DecryptSource, TextOutput};
+use crate::i18n::{k, t, tf};
 use crate::theme;
 use age::secrecy::SecretString;
 
 /// Draw the screen.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let subtitle = if app.text.decrypt {
-        "Paste an armored age message and open it with an identity or a passphrase."
+        t("Paste an armored age message and open it with an identity or a passphrase.")
     } else {
-        "Type or paste text and seal it to recipients or a passphrase. \
-         The output is armored, ready to copy."
+        t(
+            "Type or paste text and seal it to recipients or a passphrase. \
+             The output is armored, ready to copy.",
+        )
     };
 
     let mut want_clear = false;
     let has_content = !app.text.input.is_empty() || app.text.output.as_str().is_some();
-    theme::screen_head(ui, "Text", subtitle, |ui| {
-        if has_content && theme::secondary_button(ui, "Clear").clicked() {
+    theme::screen_head(ui, t("Text"), subtitle, |ui| {
+        if has_content && theme::secondary_button(ui, t("Clear")).clicked() {
             want_clear = true;
         }
     });
@@ -44,13 +47,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(theme::space::MD);
 
-    theme::section(ui, if app.text.decrypt { "Message" } else { "Text" });
+    theme::section(
+        ui,
+        if app.text.decrypt {
+            t("Message")
+        } else {
+            t("Text")
+        },
+    );
     ui.add(
         egui::TextEdit::multiline(&mut app.text.input)
             .hint_text(if app.text.decrypt {
                 "-----BEGIN AGE ENCRYPTED FILE-----"
             } else {
-                "Type or paste text to encrypt"
+                t("Type or paste text to encrypt")
             })
             .desired_rows(6)
             .desired_width(f32::INFINITY),
@@ -58,9 +68,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::SM);
 
     let verb = if app.text.decrypt {
-        "Decrypt"
+        t("Decrypt")
     } else {
-        "Encrypt"
+        t("Encrypt")
     };
     let enabled = !app.text.input.trim().is_empty();
     if theme::primary_button_enabled(ui, verb, enabled).clicked() {
@@ -86,7 +96,7 @@ fn encrypt_options(app: &mut App, ui: &mut egui::Ui) {
         ui.scope(|ui| {
             ui.set_max_width(260.0);
             let selected = usize::from(app.text.use_passphrase);
-            if let Some(i) = theme::segmented(ui, &["Recipients", "Passphrase"], selected) {
+            if let Some(i) = theme::segmented(ui, &[t("Recipients"), t("Passphrase")], selected) {
                 app.text.use_passphrase = i == 1;
             }
         });
@@ -96,7 +106,7 @@ fn encrypt_options(app: &mut App, ui: &mut egui::Ui) {
             ui.add(
                 egui::TextEdit::singleline(&mut app.text.passphrase)
                     .password(true)
-                    .hint_text("Passphrase")
+                    .hint_text(t("Passphrase"))
                     .desired_width(280.0),
             );
         } else {
@@ -114,10 +124,10 @@ fn encrypt_options(app: &mut App, ui: &mut egui::Ui) {
 
 fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     if app.book.entries.is_empty() {
-        ui.weak(
+        ui.weak(t(
             "The recipient book is empty. Generate an identity, or add recipients \
              on the Recipients tab, or paste one below.",
-        );
+        ));
     } else {
         let entries: Vec<_> = app.book.sorted().into_iter().cloned().collect();
         for entry in entries {
@@ -131,7 +141,7 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
                 if entry.is_own() {
-                    theme::capsule(ui, "Yours", theme::ACCENT);
+                    theme::capsule(ui, t("Yours"), theme::ACCENT);
                 }
                 if agepony_core::recipient::parse(&entry.recipient)
                     .is_ok_and(|p| p.kind.is_post_quantum())
@@ -146,28 +156,31 @@ fn recipient_picker(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::TIGHT);
     ui.add(
         egui::TextEdit::multiline(&mut app.text.extra)
-            .hint_text("Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… or ssh-ed25519 …")
+            .hint_text(t(
+                "Or paste recipients, one per line: age1…, age1pq…, age1tag…, age1yubikey… \
+                 or ssh-ed25519 …",
+            ))
             .desired_rows(2)
             .desired_width(f32::INFINITY),
     );
 
     let strings = collect_recipients(app);
     if strings.is_empty() {
-        ui.weak("No recipients selected.");
+        ui.weak(t("No recipients selected."));
     } else {
         match agepony_core::recipient::parse_all(&strings) {
             Ok(parsed) => {
                 if parsed.iter().all(|p| p.kind.is_post_quantum()) {
                     ui.colored_label(
                         theme::PQ_BADGE,
-                        format!("◆ {} recipient(s), all quantum-safe", parsed.len()),
+                        tf("◆ {0} recipient(s), all quantum-safe", &[&parsed.len()]),
                     );
                 } else {
-                    ui.weak(format!("{} recipient(s)", parsed.len()));
+                    ui.weak(tf("{0} recipient(s)", &[&parsed.len()]));
                 }
             }
             Err(e) => {
-                ui.colored_label(theme::danger_ink(ui), e.to_string());
+                ui.colored_label(theme::danger_ink(ui), crate::i18n::err(&e));
             }
         }
     }
@@ -190,20 +203,23 @@ fn run_encrypt(app: &mut App) {
     let key = match sign.as_ref().map(crate::tasks::SignKey::load).transpose() {
         Ok(k) => k,
         Err(e) => {
-            app.status = Some(format!("Could not unlock the signing key: {e}"));
+            app.status = Some(tf(
+                "Could not unlock the signing key: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
             return;
         }
     };
     let signer = |m: &[u8], ns: &str| match &key {
         Some(k) => agepony_core::signing::sign_detached(k, m, ns),
         None => Err(agepony_core::CoreError::Signing(
-            "no signing key".to_owned(),
+            k("no signing key").to_owned(),
         )),
     };
 
     let result = if app.text.use_passphrase {
         if app.text.passphrase.is_empty() {
-            app.status = Some("Enter a passphrase first.".to_owned());
+            app.status = Some(t("Enter a passphrase first.").to_owned());
             return;
         }
         let pass = SecretString::from(app.text.passphrase.clone());
@@ -225,7 +241,7 @@ fn run_encrypt(app: &mut App) {
     } else {
         let strings = collect_recipients(app);
         if strings.is_empty() {
-            app.status = Some("Pick or paste at least one recipient first.".to_owned());
+            app.status = Some(t("Pick or paste at least one recipient first.").to_owned());
             return;
         }
         match agepony_core::recipient::parse_all(&strings) {
@@ -238,7 +254,7 @@ fn run_encrypt(app: &mut App) {
                 true,
             ),
             Err(e) => {
-                app.status = Some(e.to_string());
+                app.status = Some(crate::i18n::err(&e));
                 return;
             }
         }
@@ -251,14 +267,14 @@ fn run_encrypt(app: &mut App) {
                 app.text.output = TextOutput::Ciphertext(s);
                 app.text.signature = None;
                 app.status = Some(if key.is_some() {
-                    "Encrypted and signed. Copy the armored text below.".to_owned()
+                    t("Encrypted and signed. Copy the armored text below.").to_owned()
                 } else {
-                    "Encrypted. Copy the armored text below.".to_owned()
+                    t("Encrypted. Copy the armored text below.").to_owned()
                 });
             }
-            Err(_) => app.status = Some("Encryption produced non-text output.".to_owned()),
+            Err(_) => app.status = Some(t("Encryption produced non-text output.").to_owned()),
         },
-        Err(e) => app.status = Some(e.to_string()),
+        Err(e) => app.status = Some(crate::i18n::err(&e)),
     }
 }
 
@@ -267,8 +283,8 @@ fn run_encrypt(app: &mut App) {
 fn decrypt_options(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         const SOURCES: [(DecryptSource, &str); 2] = [
-            (DecryptSource::Active, "My identity"),
-            (DecryptSource::Passphrase, "Passphrase"),
+            (DecryptSource::Active, k("My identity")),
+            (DecryptSource::Passphrase, k("Passphrase")),
         ];
         // Text mode offers the two common sources; an identity file is a Files
         // affair. Anything other than these two falls back to the active one.
@@ -281,7 +297,7 @@ fn decrypt_options(app: &mut App, ui: &mut egui::Ui) {
                 .iter()
                 .position(|(s, _)| *s == app.text.source)
                 .unwrap_or(0);
-            let labels: Vec<&str> = SOURCES.iter().map(|(_, l)| *l).collect();
+            let labels: Vec<&str> = SOURCES.iter().map(|&(_, l)| t(l)).collect();
             if let Some(i) = theme::segmented(ui, &labels, selected) {
                 if let Some((source, _)) = SOURCES.get(i) {
                     app.text.source = *source;
@@ -295,7 +311,7 @@ fn decrypt_options(app: &mut App, ui: &mut egui::Ui) {
                 let Some(entry) = app.store.active().cloned() else {
                     ui.colored_label(
                         theme::danger_ink(ui),
-                        "No active identity. Generate or import one on the Identities tab.",
+                        t("No active identity. Generate or import one on the Identities tab."),
                     );
                     return;
                 };
@@ -307,7 +323,7 @@ fn decrypt_options(app: &mut App, ui: &mut egui::Ui) {
                 });
                 if entry.encrypted {
                     ui.horizontal(|ui| {
-                        ui.label("Passphrase for this identity");
+                        ui.label(t("Passphrase for this identity"));
                         ui.add(
                             egui::TextEdit::singleline(&mut app.text.identity_passphrase)
                                 .password(true)
@@ -320,7 +336,7 @@ fn decrypt_options(app: &mut App, ui: &mut egui::Ui) {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.text.open_passphrase)
                         .password(true)
-                        .hint_text("Passphrase")
+                        .hint_text(t("Passphrase"))
                         .desired_width(280.0),
                 );
             }
@@ -338,13 +354,14 @@ fn run_decrypt(app: &mut App) {
     let result = match app.text.source {
         DecryptSource::Active => {
             let Some(entry) = app.store.active().cloned() else {
-                app.status = Some("No active identity. Set one on the Identities tab.".to_owned());
+                app.status =
+                    Some(t("No active identity. Set one on the Identities tab.").to_owned());
                 return;
             };
             if entry.encrypted && identity_passphrase.is_none() {
-                app.status = Some(format!(
-                    "{} is passphrase protected. Enter its passphrase.",
-                    entry.label
+                app.status = Some(tf(
+                    "{0} is passphrase protected. Enter its passphrase.",
+                    &[&entry.label],
                 ));
                 return;
             }
@@ -358,14 +375,14 @@ fn run_decrypt(app: &mut App) {
                     agepony_core::decrypt::With::Identities(&ids),
                 ),
                 Err(e) => {
-                    app.status = Some(e.to_string());
+                    app.status = Some(crate::i18n::err(&e));
                     return;
                 }
             }
         }
         DecryptSource::Passphrase | DecryptSource::File => {
             if app.text.open_passphrase.is_empty() {
-                app.status = Some("Enter the message's passphrase first.".to_owned());
+                app.status = Some(t("Enter the message's passphrase first.").to_owned());
                 return;
             }
             agepony_core::decrypt::decrypt_bytes_checked(
@@ -382,14 +399,14 @@ fn run_decrypt(app: &mut App) {
             Ok(s) => {
                 app.text.output = TextOutput::Plaintext(zeroize::Zeroizing::new(s.to_owned()));
                 app.text.signature = Some(check);
-                app.status = Some("Decrypted.".to_owned());
+                app.status = Some(t("Decrypted.").to_owned());
             }
             Err(_) => {
                 app.status =
-                    Some("The message decrypted, but its contents are not text.".to_owned());
+                    Some(t("The message decrypted, but its contents are not text.").to_owned());
             }
         },
-        Err(e) => app.status = Some(e.to_string()),
+        Err(e) => app.status = Some(crate::i18n::err(&e)),
     }
 }
 
@@ -405,13 +422,15 @@ fn output(app: &mut App, ui: &mut egui::Ui) {
     theme::section(
         ui,
         if is_plaintext {
-            "Decrypted text"
+            t("Decrypted text")
         } else {
-            "Armored ciphertext"
+            t("Armored ciphertext")
         },
     );
     if is_plaintext {
-        ui.weak("Shown here only — cleared when you leave this screen or press Escape.");
+        ui.weak(t(
+            "Shown here only — cleared when you leave this screen or press Escape.",
+        ));
         ui.add_space(theme::space::TIGHT);
         if let Some(check) = app.text.signature.clone().filter(|c| c.is_signed()) {
             super::signature::show(app, ui, &check, "text", None);
@@ -444,10 +463,10 @@ fn output(app: &mut App, ui: &mut egui::Ui) {
     }
 
     ui.add_space(theme::space::SM);
-    if theme::secondary_button(ui, "Copy").clicked() {
+    if theme::secondary_button(ui, t("Copy")).clicked() {
         if let Some(s) = app.text.output.as_str() {
             ui.ctx().copy_text(s.to_owned());
-            app.status = Some("Copied to the clipboard.".to_owned());
+            app.status = Some(t("Copied to the clipboard.").to_owned());
         }
     }
 }

@@ -13,6 +13,7 @@
 //!   list (which round-trips through the OpenSSH `allowed_signers` format).
 
 use crate::app::{App, SignMode, Trust, VerifyOutcome};
+use crate::i18n::{t, tf};
 use crate::theme;
 use agepony_core::signing;
 use std::path::PathBuf;
@@ -21,8 +22,8 @@ use std::path::PathBuf;
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     theme::screen_head(
         ui,
-        "Sign",
-        "Sign files with an SSH key, or verify a signature against the people you trust.",
+        t("Sign"),
+        t("Sign files with an SSH key, or verify a signature against the people you trust."),
         |_ui| {},
     );
 
@@ -32,7 +33,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             SignMode::Sign => 0,
             SignMode::Verify => 1,
         };
-        if let Some(i) = theme::segmented(ui, &["Sign", "Verify"], selected) {
+        if let Some(i) = theme::segmented(ui, &[t("Sign"), t("Verify")], selected) {
             app.sign.mode = if i == 1 {
                 SignMode::Verify
             } else {
@@ -53,10 +54,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
     if app.signing_store.entries().is_empty() {
         theme::card(ui, |ui| {
-            ui.weak(
-                "You have no signing keys yet. Go to Keys and import an OpenSSH private key \
+            ui.weak(t(
+                "You have no signing keys yet. Go to Identities and import an OpenSSH private key \
                  (ssh-ed25519 or ssh-rsa) to sign with.",
-            );
+            ));
         });
         return;
     }
@@ -64,7 +65,7 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
     let mut run_files = false;
     let mut run_text = false;
     theme::card(ui, |ui| {
-        theme::section(ui, "Signing key");
+        theme::section(ui, t("Signing key"));
         let keys: Vec<(String, String, bool)> = app
             .signing_store
             .entries()
@@ -96,7 +97,7 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
         if needs_pass {
             ui.add_space(theme::space::SM);
             ui.horizontal(|ui| {
-                ui.label("Passphrase for this key");
+                ui.label(t("Passphrase for this key"));
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sign.sign_passphrase)
                         .password(true)
@@ -106,7 +107,7 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
         }
 
         ui.add_space(theme::space::SM);
-        theme::section(ui, "Namespace");
+        theme::section(ui, t("Namespace"));
         if app.sign.sign_namespace.is_empty() {
             app.sign.sign_namespace = signing::NAMESPACE.to_owned();
         }
@@ -115,16 +116,16 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
                 .hint_text(signing::NAMESPACE)
                 .desired_width(280.0),
         );
-        ui.weak(
+        ui.weak(t(
             "Advanced. Leave as agepony for AgePony-to-AgePony signatures; change it \
              only to match another tool's ssh-keygen namespace.",
-        );
+        ));
 
         ui.add_space(theme::space::SM);
         let selected = usize::from(app.sign.sign_text_mode);
         let picked = ui
             .push_id("sign-filetext", |ui| {
-                theme::segmented(ui, &["Files", "Text"], selected)
+                theme::segmented(ui, &[t("Files"), t("Text")], selected)
             })
             .inner;
         if let Some(i) = picked {
@@ -134,37 +135,37 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
 
         if app.sign.sign_text_mode {
             ui.add_space(theme::space::SM);
-            theme::section(ui, "Text");
+            theme::section(ui, t("Text"));
             ui.add(
                 egui::TextEdit::multiline(&mut app.sign.sign_text)
-                    .hint_text("Type or paste text to sign")
+                    .hint_text(t("Type or paste text to sign"))
                     .desired_rows(6)
                     .desired_width(f32::INFINITY),
             );
 
             ui.add_space(theme::space::SM);
             let enabled = key_ready && !app.sign.sign_text.trim().is_empty();
-            if theme::primary_button_enabled(ui, "Sign", enabled).clicked() {
+            if theme::primary_button_enabled(ui, t("Sign"), enabled).clicked() {
                 run_text = true;
             }
 
             if !app.sign.sign_text_output.is_empty() {
                 ui.add_space(theme::space::SM);
-                theme::section(ui, "Signature");
+                theme::section(ui, t("Signature"));
                 ui.add(
                     egui::TextEdit::multiline(&mut app.sign.sign_text_output)
                         .desired_rows(6)
                         .desired_width(f32::INFINITY),
                 );
-                if theme::secondary_button(ui, "Copy").clicked() {
+                if theme::secondary_button(ui, t("Copy")).clicked() {
                     ui.ctx().copy_text(app.sign.sign_text_output.clone());
-                    app.status = Some("Signature copied.".to_owned());
+                    app.status = Some(t("Signature copied.").to_owned());
                 }
             }
         } else {
             ui.add_space(theme::space::SM);
-            theme::section(ui, "Files");
-            if theme::secondary_button(ui, "Choose files…").clicked() {
+            theme::section(ui, t("Files"));
+            if theme::secondary_button(ui, t("Choose files…")).clicked() {
                 if let Some(files) = rfd::FileDialog::new().pick_files() {
                     app.sign.sign_files = files;
                 }
@@ -175,7 +176,7 @@ fn sign_screen(app: &mut App, ui: &mut egui::Ui) {
 
             ui.add_space(theme::space::SM);
             let enabled = key_ready && !app.sign.sign_files.is_empty();
-            if theme::primary_button_enabled(ui, "Sign", enabled).clicked() {
+            if theme::primary_button_enabled(ui, t("Sign"), enabled).clicked() {
                 run_files = true;
             }
         }
@@ -211,11 +212,11 @@ fn run_sign_text(app: &mut App) {
     {
         Ok(armored) => {
             app.sign.sign_text_output = armored;
-            app.status = Some("Signed. The signature is below, ready to copy.".to_owned());
+            app.status = Some(t("Signed. The signature is below, ready to copy.").to_owned());
         }
         Err(e) => {
             app.sign.sign_text_output.clear();
-            app.status = Some(format!("Signing failed: {e}"));
+            app.status = Some(tf("Signing failed: {0}", &[&crate::i18n::err(&e)]));
         }
     }
 }
@@ -265,18 +266,24 @@ fn run_sign(app: &mut App) {
             }
             Err(e) => {
                 failed += 1;
-                last_err = Some(e.to_string());
+                last_err = Some(crate::i18n::err(&e));
             }
         }
     }
 
     app.status = Some(match (ok, failed) {
-        (n, 0) => format!("Signed {n} file(s). The .sig files are next to the originals."),
-        (0, _) => format!(
-            "Signing failed: {}",
-            last_err.unwrap_or_else(|| "unknown error".to_owned())
+        (n, 0) => tf(
+            "Signed {0} file(s). The .sig files are next to the originals.",
+            &[&n],
         ),
-        (n, f) => format!("Signed {n}, {f} failed ({})", last_err.unwrap_or_default()),
+        (0, _) => match last_err {
+            Some(why) => tf("Signing failed: {0}", &[&why]),
+            None => t("Signing failed: unknown error").to_owned(),
+        },
+        (n, f) => tf(
+            "Signed {0}, {1} failed ({2})",
+            &[&n, &f, &last_err.unwrap_or_default()],
+        ),
     });
 }
 
@@ -285,15 +292,17 @@ fn run_sign(app: &mut App) {
 /// The trusted-signer picker on the Verify screen: leave all unchecked to
 /// accept any trusted signer, or name who you expect signed (issue #5).
 fn verify_signer_picker(app: &mut App, ui: &mut egui::Ui) {
-    theme::section(ui, "Expected signer");
+    theme::section(ui, t("Expected signer"));
     if app.signers.is_empty() {
-        ui.weak(
+        ui.weak(t(
             "No trusted signers yet. Add them under Identities \u{203a} SSHSIG \u{203a} Signers, \
              then pick who you expect signed this.",
-        );
+        ));
         return;
     }
-    ui.weak("Leave unchecked to accept any trusted signer, or pick who you expect signed this.");
+    ui.weak(t(
+        "Leave unchecked to accept any trusted signer, or pick who you expect signed this.",
+    ));
     let signers: Vec<(String, String, String)> = app
         .signers
         .all()
@@ -328,7 +337,7 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
         };
         let picked = ui
             .push_id("verify-filetext", |ui| {
-                theme::segmented(ui, &["File", "Text", "Many files"], selected)
+                theme::segmented(ui, &[t("File"), t("Text"), t("Many files")], selected)
             })
             .inner;
         if let Some(i) = picked {
@@ -346,11 +355,11 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
 
         if app.sign.verify_text_mode {
             ui.add_space(theme::space::SM);
-            theme::section(ui, "Text");
+            theme::section(ui, t("Text"));
             if ui
                 .add(
                     egui::TextEdit::multiline(&mut app.sign.verify_text)
-                        .hint_text("The exact text that was signed")
+                        .hint_text(t("The exact text that was signed"))
                         .desired_rows(5)
                         .desired_width(f32::INFINITY),
                 )
@@ -359,7 +368,7 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
                 app.sign.verify_result = None;
             }
 
-            theme::section(ui, "Signature");
+            theme::section(ui, t("Signature"));
             if ui
                 .add(
                     egui::TextEdit::multiline(&mut app.sign.verify_sig_text)
@@ -375,13 +384,13 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(theme::space::SM);
             let enabled =
                 !app.sign.verify_text.is_empty() && !app.sign.verify_sig_text.trim().is_empty();
-            if theme::primary_button_enabled(ui, "Verify", enabled).clicked() {
+            if theme::primary_button_enabled(ui, t("Verify"), enabled).clicked() {
                 run_text = true;
             }
         } else {
-            theme::section(ui, "File");
+            theme::section(ui, t("File"));
             ui.horizontal(|ui| {
-                if theme::secondary_button(ui, "Choose file…").clicked() {
+                if theme::secondary_button(ui, t("Choose file…")).clicked() {
                     if let Some(f) = rfd::FileDialog::new().pick_file() {
                         app.sign.verify_file = Some(f);
                         app.sign.verify_result = None;
@@ -392,9 +401,9 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
 
-            theme::section(ui, "Signature");
+            theme::section(ui, t("Signature"));
             ui.horizontal(|ui| {
-                if theme::secondary_button(ui, "Choose .sig…").clicked() {
+                if theme::secondary_button(ui, t("Choose .sig…")).clicked() {
                     if let Some(f) = rfd::FileDialog::new().pick_file() {
                         app.sign.verify_sig = Some(f);
                         app.sign.verify_result = None;
@@ -407,7 +416,7 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
 
             ui.add_space(theme::space::SM);
             let enabled = app.sign.verify_file.is_some() && app.sign.verify_sig.is_some();
-            if theme::primary_button_enabled(ui, "Verify", enabled).clicked() {
+            if theme::primary_button_enabled(ui, t("Verify"), enabled).clicked() {
                 run_files = true;
             }
         }
@@ -426,33 +435,33 @@ fn verify_screen(app: &mut App, ui: &mut egui::Ui) {
 /// Verify many files at once: each `X` against the `X.sig` beside it.
 fn verify_many(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::SM);
-    ui.label(
+    ui.label(t(
         "Pick files together with their .sig files, or a folder. Each file is checked \
          against the .sig of the same name next to it.",
-    );
+    ));
     ui.add_space(theme::space::SM);
     let busy = app.sign.batch.rx.is_some();
     ui.horizontal(|ui| {
-        if theme::secondary_button(ui, "Choose files…").clicked() && !busy {
+        if theme::secondary_button(ui, t("Choose files…")).clicked() && !busy {
             if let Some(files) = rfd::FileDialog::new().pick_files() {
                 start_batch_verify(app, ui.ctx(), files, None);
             }
         }
-        if theme::secondary_button(ui, "Choose a folder…").clicked() && !busy {
+        if theme::secondary_button(ui, t("Choose a folder…")).clicked() && !busy {
             if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                 match agepony_core::folder::batch_files(&dir) {
                     Ok((files, truncated)) => {
                         let note = truncated.then(|| {
-                            format!(
-                                "The folder holds more than one run takes ({} files). \
+                            tf(
+                                "The folder holds more than one run takes ({0} files). \
                                  Run again on the subfolders that were not reached.",
-                                agepony_core::folder::MAX_BATCH_FILES
+                                &[&agepony_core::folder::MAX_BATCH_FILES],
                             )
                         });
                         let paths = files.into_iter().map(|(p, _)| p).collect();
                         start_batch_verify(app, ui.ctx(), paths, note);
                     }
-                    Err(e) => app.status = Some(e.to_string()),
+                    Err(e) => app.status = Some(crate::i18n::err(&e)),
                 }
             }
         }
@@ -482,14 +491,14 @@ fn verify_many(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.add_space(theme::space::SM);
     if batch.total > 0 {
-        ui.weak(format!(
-            "{} of {} checked{}",
-            batch.rows.len(),
-            batch.total,
-            if batch.rx.is_some() { "…" } else { "" }
-        ));
+        let args: [&dyn std::fmt::Display; 2] = [&batch.rows.len(), &batch.total];
+        ui.weak(if batch.rx.is_some() {
+            tf("{0} of {1} checked…", &args)
+        } else {
+            tf("{0} of {1} checked", &args)
+        });
     } else {
-        ui.weak("None of those files has a .sig file next to it.");
+        ui.weak(t("None of those files has a .sig file next to it."));
     }
     if let Some(note) = &batch.note {
         ui.weak(note);
@@ -524,36 +533,43 @@ fn verify_many(app: &mut App, ui: &mut egui::Ui) {
             Ok(o) => {
                 match &o.trust {
                     Trust::Known(who) => {
-                        ui.colored_label(theme::ACCENT, format!("✓ {name}: signed by {who}"));
+                        ui.colored_label(theme::ACCENT, tf("✓ {0}: signed by {1}", &[&name, who]));
                     }
                     Trust::ValidUnknown(_) => {
                         ui.colored_label(
                             theme::PQ_BADGE,
-                            format!("✓ {name}: valid, signer not in your trusted list"),
+                            tf("✓ {0}: valid, signer not in your trusted list", &[&name]),
                         );
                     }
                     Trust::Unexpected(who) => {
                         ui.colored_label(
                             theme::PQ_BADGE,
-                            format!("⚠ {name}: signed by {who}, not a signer you selected"),
+                            tf(
+                                "⚠ {0}: signed by {1}, not a signer you selected",
+                                &[&name, who],
+                            ),
                         );
                     }
                     Trust::Invalid(reason) => {
                         ui.colored_label(
                             theme::danger_ink(ui),
-                            format!("⚠ {name}: not valid, {reason}"),
+                            tf("⚠ {0}: not valid, {1}", &[&name, reason]),
                         );
                     }
                     Trust::Refused(who, why) => {
                         ui.colored_label(
                             theme::danger_ink(ui),
-                            format!("⚠ {name}: signed by {who}, not accepted: {why}"),
+                            tf(
+                                "⚠ {0}: signed by {1}, not accepted: {2}",
+                                &[&name, who, why],
+                            ),
                         );
                     }
                 }
                 let mut detail = o.key_type.clone();
                 if !o.namespace.is_empty() {
-                    detail.push_str(&format!("  ·  namespace {}", o.namespace));
+                    detail.push_str("  ·  ");
+                    detail.push_str(&tf("namespace {0}", &[&o.namespace]));
                 }
                 if let Some(fp) = &o.fingerprint {
                     detail.push_str(&format!("  ·  {fp}"));
@@ -564,11 +580,11 @@ fn verify_many(app: &mut App, ui: &mut egui::Ui) {
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut row.trust_name)
-                                    .hint_text("A name for this signer")
+                                    .hint_text(t("A name for this signer"))
                                     .desired_width(220.0),
                             );
                             let can = !row.trust_name.trim().is_empty();
-                            if can && theme::secondary_button(ui, "Trust").clicked() {
+                            if can && theme::secondary_button(ui, t("Trust")).clicked() {
                                 trust = Some((i, wire.clone()));
                             }
                         });
@@ -579,9 +595,9 @@ fn verify_many(app: &mut App, ui: &mut egui::Ui) {
     }
     if !app.sign.batch.alone.is_empty() {
         ui.add_space(theme::space::SM);
-        ui.weak(format!(
-            "No .sig file next to: {}",
-            list_names(&app.sign.batch.alone)
+        ui.weak(tf(
+            "No .sig file next to: {0}",
+            &[&list_names(&app.sign.batch.alone)],
         ));
     }
 
@@ -600,9 +616,9 @@ fn verify_many(app: &mut App, ui: &mut egui::Ui) {
         ) {
             Ok(_) => {
                 app.save_signers();
-                app.status = Some("Signer added to your trusted list.".to_owned());
+                app.status = Some(t("Signer added to your trusted list.").to_owned());
             }
-            Err(e) => app.status = Some(e.to_string()),
+            Err(e) => app.status = Some(crate::i18n::err(&e)),
         }
     }
 }
@@ -619,7 +635,7 @@ fn list_names(paths: &[PathBuf]) -> String {
         .collect();
     let more = paths.len().saturating_sub(shown.len());
     if more > 0 {
-        format!("{} and {more} more", shown.join(", "))
+        tf("{0} and {1} more", &[&shown.join(", "), &more])
     } else {
         shown.join(", ")
     }
@@ -649,9 +665,10 @@ fn start_batch_verify(
     std::thread::spawn(move || {
         for (file, sig) in pairs {
             let verdict = std::fs::read(&sig)
-                .map_err(|e| format!("the .sig file could not be read ({e})"))
+                .map_err(|e| tf("the .sig file could not be read ({0})", &[&e]))
                 .and_then(|sig| {
-                    signing::verify_file_any_namespace(&file, &sig).map_err(|e| e.to_string())
+                    signing::verify_file_any_namespace(&file, &sig)
+                        .map_err(|e| crate::i18n::err(&e))
                 });
             let sent = tx.send(crate::app::BatchRow {
                 file,
@@ -674,14 +691,14 @@ fn run_verify(app: &mut App) {
     let message = match std::fs::read(&file) {
         Ok(b) => b,
         Err(e) => {
-            app.status = Some(format!("Couldn't read the file: {e}"));
+            app.status = Some(tf("Couldn't read the file: {0}", &[&e]));
             return;
         }
     };
     let sig = match std::fs::read(&sig_path) {
         Ok(b) => b,
         Err(e) => {
-            app.status = Some(format!("Couldn't read the signature: {e}"));
+            app.status = Some(tf("Couldn't read the signature: {0}", &[&e]));
             return;
         }
     };
@@ -706,7 +723,7 @@ fn apply_verdict(app: &mut App, sig: &[u8], message: &[u8]) {
         }
         Err(e) => {
             app.sign.verify_result = None;
-            app.status = Some(e.to_string());
+            app.status = Some(crate::i18n::err(&e));
         }
     }
 }
@@ -743,7 +760,7 @@ fn outcome_for(app: &App, verdict: &signing::Verdict) -> VerifyOutcome {
             verdict
                 .reason
                 .clone()
-                .unwrap_or_else(|| "did not verify".to_owned()),
+                .unwrap_or_else(|| t("did not verify").to_owned()),
         )
     } else if let Some((name, why)) = refused {
         Trust::Refused(name, why)
@@ -754,12 +771,12 @@ fn outcome_for(app: &App, verdict: &signing::Verdict) -> VerifyOutcome {
             None => Trust::Unexpected(
                 own_label
                     .clone()
-                    .map(|l| format!("{l} (your key)"))
-                    .unwrap_or_else(|| "an unknown key".to_owned()),
+                    .map(|l| tf("{0} (your key)", &[&l]))
+                    .unwrap_or_else(|| t("an unknown key").to_owned()),
             ),
         }
     } else if let Some(label) = &own_label {
-        Trust::Known(format!("{label} (your key)"))
+        Trust::Known(tf("{0} (your key)", &[label]))
     } else if let Some((_, name)) = &matched {
         Trust::Known(name.clone())
     } else {
@@ -781,37 +798,40 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
     theme::card(ui, |ui| {
         match &outcome.trust {
             Trust::Known(name) => {
-                ui.colored_label(theme::ACCENT, format!("✓ Trusted signer: {name}"));
+                ui.colored_label(theme::ACCENT, tf("✓ Trusted signer: {0}", &[name]));
             }
             Trust::ValidUnknown(_) => {
                 ui.colored_label(
                     theme::PQ_BADGE,
-                    "✓ Valid signature, but the signer is not in your trusted list.",
+                    t("✓ Valid signature, but the signer is not in your trusted list."),
                 );
             }
             Trust::Unexpected(who) => {
                 ui.colored_label(
                     theme::PQ_BADGE,
-                    format!("⚠ Signed by {who}, not one of the signers you selected."),
+                    tf(
+                        "⚠ Signed by {0}, not one of the signers you selected.",
+                        &[who],
+                    ),
                 );
             }
             Trust::Invalid(reason) => {
-                ui.colored_label(theme::danger_ink(ui), format!("⚠ Not valid: {reason}"));
+                ui.colored_label(theme::danger_ink(ui), tf("⚠ Not valid: {0}", &[reason]));
             }
             Trust::Refused(name, why) => {
                 ui.colored_label(
                     theme::danger_ink(ui),
-                    format!("⚠ Signed by {name}, but not accepted: {why}."),
+                    tf("⚠ Signed by {0}, but not accepted: {1}.", &[name, why]),
                 );
             }
         }
-        ui.weak(format!("Key type: {}", outcome.key_type));
+        ui.weak(tf("Key type: {0}", &[&outcome.key_type]));
         if !outcome.namespace.is_empty() {
-            ui.weak(format!("Namespace: {}", outcome.namespace));
+            ui.weak(tf("Namespace: {0}", &[&outcome.namespace]));
         }
         if let Some(fp) = &outcome.fingerprint {
             ui.horizontal(|ui| {
-                ui.weak("Fingerprint:");
+                ui.weak(t("Fingerprint:"));
                 ui.add(egui::Label::new(egui::RichText::new(fp).monospace()).wrap());
             });
         }
@@ -819,15 +839,15 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
         if let Trust::ValidUnknown(wire) = &outcome.trust {
             ui.add_space(theme::space::SM);
             ui.separator();
-            ui.label("Trust this signer:");
+            ui.label(t("Trust this signer:"));
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.sign.trust_name)
-                        .hint_text("A name for them, e.g. alice@example.com")
+                        .hint_text(t("A name for them, e.g. alice@example.com"))
                         .desired_width(300.0),
                 );
                 let can = !app.sign.trust_name.trim().is_empty();
-                if theme::primary_button_enabled(ui, "Trust", can).clicked() {
+                if theme::primary_button_enabled(ui, t("Trust"), can).clicked() {
                     let name = app.sign.trust_name.trim().to_owned();
                     match app.signers.add_from_wire(
                         &name,
@@ -840,9 +860,9 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
                             if let Some(r) = app.sign.verify_result.as_mut() {
                                 r.trust = Trust::Known(name);
                             }
-                            app.status = Some("Signer added to your trusted list.".to_owned());
+                            app.status = Some(t("Signer added to your trusted list.").to_owned());
                         }
-                        Err(e) => app.status = Some(e.to_string()),
+                        Err(e) => app.status = Some(crate::i18n::err(&e)),
                     }
                 }
             });
@@ -854,35 +874,37 @@ fn show_verdict(app: &mut App, ui: &mut egui::Ui) {
 
 /// The trusted-signers manager, shown under Identities > SSHSIG > Signers.
 pub fn signers_screen(app: &mut App, ui: &mut egui::Ui) {
-    theme::section(ui, "Trusted signers");
+    theme::section(ui, t("Trusted signers"));
     theme::card(ui, |ui| {
-        ui.label("People whose signatures you recognise. Add one by pasting their SSH public key.");
+        ui.label(t(
+            "People whose signatures you recognise. Add one by pasting their SSH public key.",
+        ));
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
-            ui.label("Name");
+            ui.label(t("Name"));
             ui.add(
                 egui::TextEdit::singleline(&mut app.sign.new_signer_name)
-                    .hint_text("e.g. alice@example.com")
+                    .hint_text(t("e.g. alice@example.com"))
                     .desired_width(220.0),
             );
         });
         ui.add(
             egui::TextEdit::multiline(&mut app.sign.new_signer_line)
-                .hint_text("ssh-ed25519 AAAA… comment")
+                .hint_text(t("ssh-ed25519 AAAA… comment"))
                 .desired_rows(2)
                 .desired_width(f32::INFINITY),
         );
         ui.horizontal(|ui| {
             let can = !app.sign.new_signer_name.trim().is_empty()
                 && !app.sign.new_signer_line.trim().is_empty();
-            if theme::primary_button_enabled(ui, "Add signer", can).clicked() {
+            if theme::primary_button_enabled(ui, t("Add signer"), can).clicked() {
                 add_signer(app);
             }
-            if theme::secondary_button(ui, "Import allowed_signers…").clicked() {
+            if theme::secondary_button(ui, t("Import allowed_signers…")).clicked() {
                 import_allowed_signers(app);
             }
             if !app.signers.is_empty()
-                && theme::secondary_button(ui, "Export allowed_signers…").clicked()
+                && theme::secondary_button(ui, t("Export allowed_signers…")).clicked()
             {
                 export_allowed_signers(app);
             }
@@ -905,7 +927,7 @@ pub fn signers_screen(app: &mut App, ui: &mut egui::Ui) {
             for line in s.parsed_options().describe() {
                 ui.weak(line);
             }
-            if theme::secondary_button(ui, "Remove").clicked() {
+            if theme::secondary_button(ui, t("Remove")).clicked() {
                 delete = Some(s.id.clone());
             }
         });
@@ -913,7 +935,7 @@ pub fn signers_screen(app: &mut App, ui: &mut egui::Ui) {
     if let Some(id) = delete {
         app.signers.remove(&id);
         app.save_signers();
-        app.status = Some("Signer removed.".to_owned());
+        app.status = Some(t("Signer removed.").to_owned());
     }
 }
 
@@ -928,9 +950,9 @@ fn add_signer(app: &mut App) {
             app.save_signers();
             app.sign.new_signer_name.clear();
             app.sign.new_signer_line.clear();
-            app.status = Some("Signer added.".to_owned());
+            app.status = Some(t("Signer added.").to_owned());
         }
-        Err(e) => app.status = Some(e.to_string()),
+        Err(e) => app.status = Some(crate::i18n::err(&e)),
     }
 }
 
@@ -942,13 +964,13 @@ fn import_allowed_signers(app: &mut App) {
         Ok(text) => {
             let preview = app.signers.preview_allowed_signers(&text);
             if preview.is_empty() {
-                app.status = Some("No signers found in that file.".to_owned());
+                app.status = Some(t("No signers found in that file.").to_owned());
             } else {
                 app.sign.import_preview = Some((text, preview));
                 app.status = None;
             }
         }
-        Err(e) => app.status = Some(format!("Couldn't read the file: {e}")),
+        Err(e) => app.status = Some(tf("Couldn't read the file: {0}", &[&e])),
     }
 }
 
@@ -961,14 +983,14 @@ fn import_preview(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(theme::space::SM);
     let mut decision = None;
     theme::card(ui, |ui| {
-        ui.strong("Import these signers?");
+        ui.strong(t("Import these signers?"));
         for p in &preview {
             ui.add_space(theme::space::TIGHT);
             ui.horizontal(|ui| {
                 ui.label(&p.name);
                 theme::capsule(ui, &p.key_type, theme::ACCENT);
                 if p.already_trusted {
-                    ui.weak("already trusted, skipped");
+                    ui.weak(t("already trusted, skipped"));
                 }
             });
             if !p.fingerprint.is_empty() {
@@ -978,7 +1000,7 @@ fn import_preview(app: &mut App, ui: &mut egui::Ui) {
                 );
             }
             if p.restrictions.is_empty() {
-                ui.weak("No restrictions");
+                ui.weak(t("No restrictions"));
             }
             for r in &p.restrictions {
                 ui.weak(r);
@@ -986,10 +1008,10 @@ fn import_preview(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.add_space(theme::space::SM);
         ui.horizontal(|ui| {
-            if theme::primary_button(ui, "Import").clicked() {
+            if theme::primary_button(ui, t("Import")).clicked() {
                 decision = Some(true);
             }
-            if theme::secondary_button(ui, "Cancel").clicked() {
+            if theme::secondary_button(ui, t("Cancel")).clicked() {
                 decision = Some(false);
             }
         });
@@ -999,7 +1021,7 @@ fn import_preview(app: &mut App, ui: &mut egui::Ui) {
             let n = app.signers.import_allowed_signers(&text);
             app.save_signers();
             app.sign.import_preview = None;
-            app.status = Some(format!("Imported {n} signer(s)."));
+            app.status = Some(tf("Imported {0} signer(s).", &[&n]));
         }
         Some(false) => app.sign.import_preview = None,
         None => {}
@@ -1015,7 +1037,7 @@ fn export_allowed_signers(app: &mut App) {
     };
     let body = app.signers.export_allowed_signers(false);
     match std::fs::write(&path, body) {
-        Ok(()) => app.status = Some(format!("Exported to {}", path.display())),
-        Err(e) => app.status = Some(format!("Couldn't write the file: {e}")),
+        Ok(()) => app.status = Some(tf("Exported to {0}", &[&path.display()])),
+        Err(e) => app.status = Some(tf("Couldn't write the file: {0}", &[&e])),
     }
 }

@@ -39,6 +39,13 @@ egui, eframe                       MIT OR Apache-2.0    Emil Ernerfeldt
 rfd                                MIT                  Poly
 qrcode                             MIT OR Apache-2.0    kennytm
 directories                        MIT OR Apache-2.0    Simon Ochsenreither
+rqrr                               MIT OR Apache-2.0    WanzenBug
+  Reads a QR code out of a screenshot or a scan (a receive code, a paper backup).
+image                              MIT OR Apache-2.0    The image-rs Developers
+  Decodes that PNG or JPEG. Only those two formats are built in.
+sys-locale                         MIT OR Apache-2.0    1Password
+  The system language, for the first launch.
+ttf-parser                         MIT OR Apache-2.0    Yevhenii Reizner
 
 --------------------------------------------------------------------------------
 Fonts, embedded in the binary
@@ -53,8 +60,17 @@ Inter                              SIL Open Font License 1.1
 JetBrains Mono                     SIL Open Font License 1.1
   Copyright (c) 2020 The JetBrains Mono Project Authors
   https://github.com/JetBrains/JetBrainsMono
-  Subset as above.
+  Subset as above. The Cyrillic cuts of both faces (Inter-*-cyrillic.ttf,
+  JetBrainsMono-Regular-cyrillic.ttf) are the Cyrillic slices of the same
+  fonts as packaged by Fontsource.
   Licence: agepony-desktop/assets/fonts/JETBRAINS-MONO-LICENSE.txt
+
+Noto Sans SC                       SIL Open Font License 1.1
+  Copyright the Noto project authors; see the licence file.
+  https://github.com/notofonts/noto-cjk
+  Subset to the characters the Simplified Chinese interface draws
+  (tools/make-cjk-subset.py), from the Fontsource packaging.
+  Licence: agepony-desktop/assets/fonts/NOTO-SANS-SC-LICENSE.txt
 
 Lucide
   Copyright (c) 2026 Lucide Icons and Contributors

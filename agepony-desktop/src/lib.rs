@@ -12,6 +12,8 @@
 
 pub mod app;
 pub mod cli;
+pub mod errors;
+pub mod i18n;
 pub mod mark;
 pub mod panels;
 pub mod paper;
@@ -26,6 +28,10 @@ pub mod theme;
 ///
 /// Whatever `eframe` returns if the window cannot be created.
 pub fn run_gui() -> eframe::Result {
+    // The system's language until the saved choice is read, so even the
+    // "already open" notice is in it.
+    i18n::set_language(i18n::system_language());
+
     // The dock, taskbar and Alt-Tab icon, rendered from the same vertex data
     // the UI draws — so it can never drift from the mark on screen.
     //
@@ -58,7 +64,7 @@ pub fn run_gui() -> eframe::Result {
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Info)
                 .set_title("AgePony")
-                .set_description("AgePony is already open.")
+                .set_description(i18n::t("AgePony is already open."))
                 .set_buttons(rfd::MessageButtons::Ok)
                 .show();
             return Ok(());

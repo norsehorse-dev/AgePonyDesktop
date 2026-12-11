@@ -2,6 +2,7 @@
 //! encrypted with its own passphrase; titles are sealed under the app lock.
 
 use crate::app::{App, NoteView};
+use crate::i18n::{t, tf};
 use crate::theme;
 use age::secrecy::SecretString;
 
@@ -10,12 +11,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mut want_new = false;
     theme::screen_head(
         ui,
-        "Notes",
-        "Short notes, each locked with its own passphrase.",
+        t("Notes"),
+        t("Short notes, each locked with its own passphrase."),
         |ui| {
             if matches!(app.notes_ui.view, NoteView::List)
                 && app.notes.is_some()
-                && theme::primary_button(ui, "New note").clicked()
+                && theme::primary_button(ui, t("New note")).clicked()
             {
                 want_new = true;
             }
@@ -31,21 +32,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         theme::card(ui, |ui| {
             ui.colored_label(
                 theme::danger_ink(ui),
-                format!("Notes can't be opened: {why}"),
+                tf("Notes can't be opened: {0}", &[why]),
             );
         });
         return;
     }
     if app.notes.is_none() {
-        ui.weak("Notes open once AgePony is unlocked.");
+        ui.weak(t("Notes open once AgePony is unlocked."));
         return;
     }
     if !app.lock.is_set() {
         theme::card(ui, |ui| {
-            ui.weak(
+            ui.weak(t(
                 "Note titles are stored readable on this computer. Set an app lock in \
                  Settings to seal them; bodies are always encrypted with their own passphrase.",
-            );
+            ));
         });
         ui.add_space(theme::space::SM);
     }
@@ -67,7 +68,7 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     app.notes_ui.view = NoteView::List;
     ui.add(
         egui::TextEdit::singleline(&mut app.notes_ui.search)
-            .hint_text("Search titles")
+            .hint_text(t("Search titles"))
             .desired_width(280.0),
     );
     ui.add_space(theme::space::SM);
@@ -82,24 +83,28 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
     let trashed: Vec<(String, String)> = notes
         .trashed()
         .iter()
-        .map(|t| (t.note.id.clone(), t.note.title.clone()))
+        .map(|d| (d.note.id.clone(), d.note.title.clone()))
         .collect();
 
     if rows.is_empty() {
         ui.weak(if app.notes_ui.search.trim().is_empty() {
-            "No notes yet."
+            t("No notes yet.")
         } else {
-            "No titles match."
+            t("No titles match.")
         });
     }
     let mut open_id = None;
     for (id, title, updated) in rows {
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.strong(if title.is_empty() { "Untitled" } else { &title });
-                ui.weak(format!("Edited {}", short_date(&updated)));
+                ui.strong(if title.is_empty() {
+                    t("Untitled")
+                } else {
+                    &title
+                });
+                ui.weak(tf("Edited {0}", &[&short_date(&updated)]));
             });
-            if theme::secondary_button(ui, "Open").clicked() {
+            if theme::secondary_button(ui, t("Open")).clicked() {
                 open_id = Some(id.clone());
             }
         });
@@ -113,18 +118,22 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(theme::space::MD);
         ui.checkbox(
             &mut app.notes_ui.show_trash,
-            format!("Recently deleted ({})", trashed.len()),
+            tf("Recently deleted ({0})", &[&trashed.len()]),
         );
         if app.notes_ui.show_trash {
-            ui.weak("Deleted notes are removed for good after 30 days.");
+            ui.weak(t("Deleted notes are removed for good after 30 days."));
             let mut action: Option<(bool, String)> = None;
             for (id, title) in trashed {
                 ui.horizontal(|ui| {
-                    ui.label(if title.is_empty() { "Untitled" } else { &title });
-                    if theme::secondary_button(ui, "Restore").clicked() {
+                    ui.label(if title.is_empty() {
+                        t("Untitled")
+                    } else {
+                        &title
+                    });
+                    if theme::secondary_button(ui, t("Restore")).clicked() {
                         action = Some((true, id.clone()));
                     }
-                    if theme::secondary_button(ui, "Delete for good").clicked() {
+                    if theme::secondary_button(ui, t("Delete for good")).clicked() {
                         action = Some((false, id.clone()));
                     }
                 });
@@ -136,9 +145,9 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                     notes.purge(&id)
                 };
                 app.status = Some(match r {
-                    Ok(()) if restore => "Note restored.".to_owned(),
-                    Ok(()) => "Note deleted for good.".to_owned(),
-                    Err(e) => e.to_string(),
+                    Ok(()) if restore => t("Note restored.").to_owned(),
+                    Ok(()) => t("Note deleted for good.").to_owned(),
+                    Err(e) => crate::i18n::err(&e),
                 });
             }
         }
@@ -148,15 +157,15 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
 fn new_note(app: &mut App, ui: &mut egui::Ui) {
     let mut keep = true;
     theme::card(ui, |ui| {
-        ui.strong("New note");
+        ui.strong(t("New note"));
         ui.add(
             egui::TextEdit::singleline(&mut app.notes_ui.new_title)
-                .hint_text("Title (searchable, sealed under the app lock)")
+                .hint_text(t("Title (searchable, sealed under the app lock)"))
                 .desired_width(f32::INFINITY),
         );
         ui.add(
             egui::TextEdit::multiline(&mut *app.notes_ui.new_body)
-                .hint_text("Body (encrypted with this note's passphrase)")
+                .hint_text(t("Body (encrypted with this note's passphrase)"))
                 .desired_rows(8)
                 .desired_width(f32::INFINITY),
         );
@@ -164,21 +173,21 @@ fn new_note(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             let ready = !app.notes_ui.passphrase.is_empty()
                 && *app.notes_ui.passphrase == *app.notes_ui.passphrase2;
-            if theme::primary_button_enabled(ui, "Save note", ready).clicked() {
+            if theme::primary_button_enabled(ui, t("Save note"), ready).clicked() {
                 let pass = SecretString::from(app.notes_ui.passphrase.to_string());
                 let title = app.notes_ui.new_title.clone();
                 let body = app.notes_ui.new_body.clone();
                 if let Some(notes) = app.notes.as_mut() {
                     match notes.create(&title, &body, &pass) {
                         Ok(_) => {
-                            app.status = Some("Note saved.".to_owned());
+                            app.status = Some(t("Note saved.").to_owned());
                             keep = false;
                         }
-                        Err(e) => app.status = Some(e.to_string()),
+                        Err(e) => app.status = Some(crate::i18n::err(&e)),
                     }
                 }
             }
-            if theme::secondary_button(ui, "Cancel").clicked() {
+            if theme::secondary_button(ui, t("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -196,19 +205,19 @@ fn passphrase_pair(app: &mut App, ui: &mut egui::Ui) {
         ui.add(
             egui::TextEdit::singleline(&mut *app.notes_ui.passphrase)
                 .password(true)
-                .hint_text("Passphrase")
+                .hint_text(t("Passphrase"))
                 .desired_width(200.0),
         );
         ui.add(
             egui::TextEdit::singleline(&mut *app.notes_ui.passphrase2)
                 .password(true)
-                .hint_text("Again")
+                .hint_text(t("Again"))
                 .desired_width(200.0),
         );
     });
     if !app.notes_ui.passphrase2.is_empty() && *app.notes_ui.passphrase != *app.notes_ui.passphrase2
     {
-        ui.colored_label(theme::danger_ink(ui), "The passphrases don't match.");
+        ui.colored_label(theme::danger_ink(ui), t("The passphrases don't match."));
     }
 }
 
@@ -224,20 +233,24 @@ fn locked(app: &mut App, ui: &mut egui::Ui, id: String) {
     };
     let mut next = Some(NoteView::Locked(id.clone()));
     theme::card(ui, |ui| {
-        if theme::secondary_button(ui, "Back").clicked() {
+        if theme::secondary_button(ui, t("Back")).clicked() {
             next = Some(NoteView::List);
         }
-        ui.strong(if title.is_empty() { "Untitled" } else { &title });
+        ui.strong(if title.is_empty() {
+            t("Untitled")
+        } else {
+            &title
+        });
         let field = ui.add(
             egui::TextEdit::singleline(&mut *app.notes_ui.passphrase)
                 .password(true)
-                .hint_text("Passphrase")
+                .hint_text(t("Passphrase"))
                 .desired_width(260.0),
         );
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         ui.horizontal(|ui| {
             let can = !app.notes_ui.passphrase.is_empty();
-            if (theme::primary_button_enabled(ui, "Open", can).clicked() || enter) && can {
+            if (theme::primary_button_enabled(ui, t("Open"), can).clicked() || enter) && can {
                 let pass = SecretString::from(app.notes_ui.passphrase.to_string());
                 if let Some(notes) = app.notes.as_ref() {
                     match notes.open_body(&id, &pass) {
@@ -250,15 +263,15 @@ fn locked(app: &mut App, ui: &mut egui::Ui, id: String) {
                             });
                             app.status = None;
                         }
-                        Err(e) => app.status = Some(e.to_string()),
+                        Err(e) => app.status = Some(crate::i18n::err(&e)),
                     }
                 }
             }
-            if theme::secondary_button(ui, "Delete note").clicked() {
+            if theme::secondary_button(ui, t("Delete note")).clicked() {
                 if let Some(notes) = app.notes.as_mut() {
                     app.status = Some(match notes.delete(&id) {
-                        Ok(()) => "Note moved to Recently deleted.".to_owned(),
-                        Err(e) => e.to_string(),
+                        Ok(()) => t("Note moved to Recently deleted.").to_owned(),
+                        Err(e) => crate::i18n::err(&e),
                     });
                 }
                 next = Some(NoteView::List);
@@ -286,7 +299,7 @@ fn open(
     theme::card(ui, |ui| {
         ui.add(
             egui::TextEdit::singleline(&mut title)
-                .hint_text("Title")
+                .hint_text(t("Title"))
                 .desired_width(f32::INFINITY),
         );
         ui.add(
@@ -294,14 +307,16 @@ fn open(
                 .desired_rows(10)
                 .desired_width(f32::INFINITY),
         );
-        ui.weak("Shown here only. Cleared when you close the note, leave this screen, or AgePony locks.");
+        ui.weak(t(
+            "Shown here only. Cleared when you close the note, leave this screen, or AgePony locks.",
+        ));
         ui.add_space(theme::space::SM);
-        ui.label("New passphrase (leave empty to keep the current one)");
+        ui.label(t("New passphrase (leave empty to keep the current one)"));
         passphrase_pair(app, ui);
         ui.horizontal(|ui| {
             let new_ok = app.notes_ui.passphrase.is_empty()
                 || *app.notes_ui.passphrase == *app.notes_ui.passphrase2;
-            if theme::primary_button_enabled(ui, "Save", new_ok).clicked() {
+            if theme::primary_button_enabled(ui, t("Save"), new_ok).clicked() {
                 let pass = if app.notes_ui.passphrase.is_empty() {
                     SecretString::from(passphrase.to_string())
                 } else {
@@ -310,14 +325,14 @@ fn open(
                 if let Some(notes) = app.notes.as_mut() {
                     match notes.update(&id, &title, &body, &pass) {
                         Ok(()) => {
-                            app.status = Some("Note saved.".to_owned());
+                            app.status = Some(t("Note saved.").to_owned());
                             close = true;
                         }
-                        Err(e) => app.status = Some(e.to_string()),
+                        Err(e) => app.status = Some(crate::i18n::err(&e)),
                     }
                 }
             }
-            if theme::secondary_button(ui, "Close").clicked() {
+            if theme::secondary_button(ui, t("Close")).clicked() {
                 close = true;
             }
         });

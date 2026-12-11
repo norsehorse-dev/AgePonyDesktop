@@ -98,6 +98,7 @@
         </Property>
 
         <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='ProgramMenuFolder'/>
             <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
                 <Directory Id='APPLICATIONFOLDER' Name='AgePony'>
                     <!--
@@ -142,6 +143,29 @@
                                 Source='$(var.CargoTargetBinDir)\agepony.exe'
                                 KeyPath='yes'/>
                         </Component>
+                        <!--
+                          Start menu shortcut (3.0.0). A component of its own
+                          with a registry value as its key path, which is what
+                          Windows Installer asks of a shortcut that is not
+                          advertised; the GUID is fixed so upgrades replace it.
+                        -->
+                        <Component Id='StartMenuShortcut' Guid='7B0E4C2A-5D1F-4E8B-9A36-2C7D8F1E4B90'>
+                            <Shortcut
+                                Id='AgePonyStartMenu'
+                                Directory='ProgramMenuFolder'
+                                Name='AgePony'
+                                Description='Encrypt and decrypt files with age'
+                                Target='[#exe0]'
+                                WorkingDirectory='Bin'
+                                Icon='ProductICO'/>
+                            <RegistryValue
+                                Root='HKLM'
+                                Key='Software\NorseHorse\AgePony'
+                                Name='StartMenuShortcut'
+                                Type='integer'
+                                Value='1'
+                                KeyPath='yes'/>
+                        </Component>
                         <Component Id='binary1' Guid='*'>
                             <File
                                 Id='exe1'
@@ -172,6 +196,7 @@
             <ComponentRef Id='RememberInstallDir'/>
             
             <ComponentRef Id='binary0'/>
+            <ComponentRef Id='StartMenuShortcut'/>
             <ComponentRef Id='binary1'/>
 
             <Feature

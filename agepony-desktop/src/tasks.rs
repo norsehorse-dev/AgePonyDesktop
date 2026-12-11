@@ -22,6 +22,7 @@
 //! worker moves on; cancellation stops everything. Aborting ten files because
 //! the third was unreadable would be the wrong trade.
 
+use crate::i18n::{err, t, tf, tn};
 use age::secrecy::SecretString;
 use agepony_core::archive::tar;
 use agepony_core::decrypt::{HiddenName, SignatureCheck, With, decrypt_file_named, restore_name};
@@ -264,7 +265,7 @@ impl Running {
                     if !self.finished {
                         self.finished = true;
                         self.failed
-                            .push((PathBuf::new(), "worker stopped unexpectedly".to_owned()));
+                            .push((PathBuf::new(), t("worker stopped unexpectedly").to_owned()));
                         changed = true;
                     }
                     break;
@@ -279,12 +280,11 @@ impl Running {
 #[must_use]
 pub fn summarise(written: usize, failed: usize) -> String {
     match (written, failed) {
-        (0, 0) => "Nothing to do".to_owned(),
-        (1, 0) => "1 file written".to_owned(),
-        (n, 0) => format!("{n} files written"),
-        (0, 1) => "Failed".to_owned(),
-        (0, f) => format!("All {f} files failed"),
-        (n, f) => format!("{n} written, {f} failed"),
+        (0, 0) => t("Nothing to do").to_owned(),
+        (n, 0) => tn(n, "{0} file written", "{0} files written"),
+        (0, 1) => t("Failed").to_owned(),
+        (0, f) => tf("All {0} files failed", &[&f]),
+        (n, f) => tf("{0} written, {1} failed", &[&n, &f]),
     }
 }
 
@@ -325,7 +325,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                         for input in &inputs {
                             let _ = send(Update::FileFailed(
                                 input.clone(),
-                                format!("could not unlock the signing key: {e}"),
+                                tf("could not unlock the signing key: {0}", &[&err(&e)]),
                             ));
                         }
                         let _ = send(Update::Finished);
@@ -343,7 +343,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                         match agepony_core::folder::plan(input) {
                             Ok(plan) => Some(plan),
                             Err(e) => {
-                                let _ = send(Update::FileFailed(input.clone(), e.to_string()));
+                                let _ = send(Update::FileFailed(input.clone(), err(&e)));
                                 continue;
                             }
                         }
@@ -373,7 +373,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                     unique_path(&dir.join(name))
                                 }
                                 Err(e) => {
-                                    let _ = send(Update::FileFailed(input.clone(), e.to_string()));
+                                    let _ = send(Update::FileFailed(input.clone(), err(&e)));
                                     continue;
                                 }
                             }
@@ -404,7 +404,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                 None,
                                 skipped_note(plan),
                             )),
-                            Err(e) => send(Update::FileFailed(input.clone(), e.to_string())),
+                            Err(e) => send(Update::FileFailed(input.clone(), err(&e))),
                         };
                         continue;
                     }
@@ -472,7 +472,8 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                             data,
                         }),
                         Err(e) => {
-                            read_error = Some(format!("could not read {}: {e}", input.display()));
+                            read_error =
+                                Some(tf("could not read {0}: {1}", &[&input.display(), &e]));
                             break;
                         }
                     }
@@ -482,14 +483,14 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     Err(why)
                 } else {
                     tar::create(&entries)
-                        .map_err(|e| e.to_string())
+                        .map_err(|e| err(&e))
                         .and_then(|tarball| {
                             let tarball = zeroize::Zeroizing::new(tarball);
                             let out = match &hide_name {
                                 None => unique_path(&output),
                                 Some(custom) => {
                                     let name = agepony_core::naming::outer_name(Some(custom), None)
-                                        .map_err(|e| e.to_string())?;
+                                        .map_err(|e| err(&e))?;
                                     let dir = output.parent().unwrap_or_else(|| Path::new("."));
                                     unique_path(&dir.join(name))
                                 }
@@ -516,7 +517,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                 encrypt_bytes_to_file(&tarball, &out, to, armor, &mut on_progress)
                             }
                             .map(|()| out)
-                            .map_err(|e| e.to_string())
+                            .map_err(|e| err(&e))
                         })
                 };
 
@@ -545,21 +546,19 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                 let identities = match &unlock {
                     Unlock::Identities { files, passphrase } => {
                         let mut loaded: Vec<Box<dyn age::Identity + Send + Sync>> = Vec::new();
-                        let mut err = None;
+                        let mut failure = None;
                         for f in files {
                             match agepony_core::identity::load_file_maybe_encrypted(
                                 f,
                                 passphrase.as_ref(),
                             ) {
                                 Ok(mut v) => loaded.append(&mut v),
-                                Err(e) => err = Some(e),
+                                Err(e) => failure = Some(e),
                             }
                         }
                         if loaded.is_empty() {
-                            let why = err.map_or_else(
-                                || "no identities found".to_owned(),
-                                |e| e.to_string(),
-                            );
+                            let why = failure
+                                .map_or_else(|| t("no identities found").to_owned(), |e| err(&e));
                             for input in &inputs {
                                 let _ = send(Update::FileFailed(input.clone(), why.clone()));
                             }
@@ -595,9 +594,10 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                 HiddenName::Found(name) => (restore_name(&output, &name), None),
                                 HiddenName::Unreadable(why) => (
                                     output.clone(),
-                                    Some(format!(
+                                    Some(tf(
                                         "Decrypted. The file hides its real name, and it could \
-                                         not be read ({why}), so it was saved under this name."
+                                         not be read ({0}), so it was saved under this name.",
+                                        &[&why],
                                     )),
                                 ),
                             };
@@ -613,7 +613,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                 note,
                             ))
                         }
-                        Err(e) => send(Update::FileFailed(input.clone(), e.to_string())),
+                        Err(e) => send(Update::FileFailed(input.clone(), err(&e))),
                     };
                 }
             }
@@ -629,7 +629,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                     Ok(t) => t,
                     Err(e) => {
                         for input in &inputs {
-                            let _ = send(Update::FileFailed(input.clone(), e.to_string()));
+                            let _ = send(Update::FileFailed(input.clone(), err(&e)));
                         }
                         let _ = send(Update::Finished);
                         return;
@@ -674,7 +674,7 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                                     &target,
                                     &out,
                                 )
-                                .map_err(|e| e.to_string())
+                                .map_err(|e| err(&e))
                             });
                     let _ = match result {
                         Ok(was_signed) => send(Update::FileDone(
@@ -682,9 +682,9 @@ pub fn spawn(job: Job, repaint: impl Fn() + Send + 'static) -> Running {
                             out,
                             None,
                             was_signed.then(|| {
-                                "The original was signed. The upgraded copy is not: only the \
-                                 signer can sign it again."
-                                    .to_owned()
+                                t("The original was signed. The upgraded copy is not: only \
+                                         the signer can sign it again.")
+                                .to_owned()
                             }),
                         )),
                         Err(why) => send(Update::FileFailed(input.clone(), why)),
@@ -810,15 +810,18 @@ fn skipped_note(plan: &agepony_core::folder::Plan) -> Option<String> {
     }
     let shown: Vec<&str> = plan.skipped.iter().take(5).map(String::as_str).collect();
     let more = plan.skipped.len().saturating_sub(shown.len());
-    let mut note = format!(
-        "Left out, because they are links or special files: {}",
-        shown.join(", ")
-    );
-    if more > 0 {
-        note.push_str(&format!(" and {more} more"));
-    }
-    note.push('.');
-    Some(note)
+    let list = shown.join(", ");
+    Some(if more > 0 {
+        tf(
+            "Left out, because they are links or special files: {0} and {1} more.",
+            &[&list, &more],
+        )
+    } else {
+        tf(
+            "Left out, because they are links or special files: {0}.",
+            &[&list],
+        )
+    })
 }
 
 /// After a decrypt: when what landed is an archive, unpack it into a new
@@ -845,7 +848,7 @@ fn unpack_if_archive(
         return (
             landed,
             Some(
-                "Saved as one .tar file and not unpacked, because its signature did not verify."
+                t("Saved as one .tar file and not unpacked, because its signature did not verify.")
                     .to_owned(),
             ),
         );
@@ -865,27 +868,27 @@ fn unpack_if_archive(
             agepony_core::folder::unpack(&mut reader, &dest, &loose, &mut |_| {
                 !cancel.load(Ordering::Relaxed)
             })
-            .map_err(|e| e.to_string())
+            .map_err(|e| err(&e))
         });
     match unpacked {
         Ok(done) => {
             let _ = std::fs::remove_file(&landed);
             let first = done.roots.first().cloned().unwrap_or(landed);
             let note = if done.roots.len() > 1 {
-                Some(format!(
-                    "Unpacked into {} folders, {} files.",
-                    done.roots.len(),
-                    done.files
+                Some(tf(
+                    "Unpacked into {0} folders, {1} files.",
+                    &[&done.roots.len(), &done.files],
                 ))
             } else {
-                Some(format!("Unpacked, {} files.", done.files))
+                Some(tf("Unpacked, {0} files.", &[&done.files]))
             };
             (first, note)
         }
         Err(why) => (
             landed,
-            Some(format!(
-                "Decrypted and saved as one .tar file. It could not be unpacked: {why}"
+            Some(tf(
+                "Decrypted and saved as one .tar file. It could not be unpacked: {0}",
+                &[&why],
             )),
         ),
     }
@@ -927,7 +930,7 @@ fn report(
             None,
             None,
         )),
-        Err(e) => send(Update::FileFailed(input.to_path_buf(), e.to_string())),
+        Err(e) => send(Update::FileFailed(input.to_path_buf(), err(&e))),
     };
 }
 
@@ -942,7 +945,7 @@ fn sign_bundle(
 ) -> Result<PathBuf, String> {
     let key = sign
         .load()
-        .map_err(|e| format!("could not unlock the signing key: {e}"))?;
+        .map_err(|e| tf("could not unlock the signing key: {0}", &[&err(&e)]))?;
     let signer = |m: &[u8], ns: &str| agepony_core::signing::sign_detached(&key, m, ns);
     let bytes = match lock {
         Lock::Recipients(r) => agepony_core::signed::encrypt_bytes_named(
@@ -960,7 +963,7 @@ fn sign_bundle(
             &signer,
         ),
     }
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| err(&e))?;
     // A sibling temp file renamed into place, so a failed write leaves nothing
     // that looks like a finished bundle.
     let name = out

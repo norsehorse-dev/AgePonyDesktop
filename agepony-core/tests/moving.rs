@@ -388,7 +388,8 @@ fn a_transfer_from_a_phone_is_merged_with_care() {
         [ItemState::New, ItemState::Damaged, ItemState::Unsupported]
     );
     assert_eq!(preview.recipients[0].state, ItemState::Unsupported);
-    assert_eq!(preview.signers[0].kind, "ssh-ed25519, with restrictions");
+    assert_eq!(preview.signers[0].kind, "ssh-ed25519");
+    assert!(preview.signers[0].restricted);
 
     // The signer is not ticked: it stays out.
     let done = moving::merge(&mut h.vault(), &incoming, &[], &|_, _| false).unwrap();

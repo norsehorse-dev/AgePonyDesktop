@@ -5,6 +5,7 @@
 //! no diffing, and no `@State`. If you want something to still be there next
 //! frame, it goes in this struct.
 
+use crate::i18n::{t, tf, tn};
 use crate::panels;
 use crate::tasks::Running;
 use agepony_core::book::Book;
@@ -45,13 +46,13 @@ impl Tab {
         Tab::Settings,
     ];
 
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Tab::Age => "AGE",
             Tab::Sshsig => "SSHSIG",
-            Tab::Identities => "Identities",
-            Tab::Notes => "Notes",
-            Tab::Settings => "Settings",
+            Tab::Identities => t("Identities"),
+            Tab::Notes => t("Notes"),
+            Tab::Settings => t("Settings"),
         }
     }
 
@@ -222,24 +223,28 @@ impl FilesState {
     /// A one-line caption for whichever job is mid-file, for the status strip.
     #[must_use]
     pub fn running_caption(&self) -> Option<String> {
-        let caption = |job: &Running, verb: &str| {
+        let caption = |job: &Running, sealing: bool| {
             job.current.as_ref().map(|p| {
                 let name = p.file_name().map_or_else(
                     || p.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                format!("{verb} {name}")
+                if sealing {
+                    tf("Sealing {0}", &[&name])
+                } else {
+                    tf("Opening {0}", &[&name])
+                }
             })
         };
         self.seal_job
             .as_ref()
             .filter(|j| j.in_flight())
-            .and_then(|j| caption(j, "Sealing"))
+            .and_then(|j| caption(j, true))
             .or_else(|| {
                 self.open_job
                     .as_ref()
                     .filter(|j| j.in_flight())
-                    .and_then(|j| caption(j, "Opening"))
+                    .and_then(|j| caption(j, false))
             })
     }
 
@@ -485,6 +490,10 @@ pub struct MigrateState {
 /// Transient state for the Identities panel.
 #[derive(Default)]
 pub struct IdentitiesUi {
+    /// Filter over the age identities list (shown once it is long).
+    pub search: String,
+    /// Filter over the SSH signing keys list.
+    pub ssh_search: String,
     /// Label for the identity about to be created or imported.
     pub label: String,
     /// Protect the new identity with a passphrase.
@@ -656,6 +665,9 @@ struct Prefs {
     /// default, as on Android.
     #[serde(default)]
     allow_screenshots: bool,
+    /// Interface language (3.0.0). Absent follows the system.
+    #[serde(default)]
+    language: Option<String>,
 }
 
 /// Light, dark, or whatever the desktop is set to.
@@ -675,11 +687,11 @@ impl ThemeChoice {
     pub(crate) const ALL: [ThemeChoice; 3] =
         [ThemeChoice::System, ThemeChoice::Light, ThemeChoice::Dark];
 
-    pub(crate) const fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
-            ThemeChoice::System => "Auto",
-            ThemeChoice::Light => "Light",
-            ThemeChoice::Dark => "Dark",
+            ThemeChoice::System => t("Auto"),
+            ThemeChoice::Light => t("Light"),
+            ThemeChoice::Dark => t("Dark"),
         }
     }
 
@@ -718,6 +730,10 @@ pub struct App {
     pub sign: SignState,
     /// Migration (upgrade-to-quantum-safe) state.
     pub migrate: MigrateState,
+    /// Which Settings page is showing.
+    pub settings_page: usize,
+    /// The chosen interface language; `None` follows the system.
+    pub language: Option<String>,
     /// Backup, key transfer and paper backup (Settings).
     pub moving: crate::panels::moving::MovingUi,
     /// The identity store.
@@ -791,18 +807,28 @@ impl App {
             .storage
             .and_then(|s| eframe::get_value(s, PREFS_KEY))
             .unwrap_or_default();
+        // Before anything below words a status line.
+        if let Some(code) = prefs.language.as_deref() {
+            crate::i18n::set_language(code);
+        }
         let config_dir = config_dir();
         let book_path = config_dir.join("recipients.json");
         let signers_path = config_dir.join("signers.json");
 
         let mut status = None;
         let book = Book::load(&book_path).unwrap_or_else(|e| {
-            status = Some(format!("Could not load the recipient book: {e}"));
+            status = Some(tf(
+                "Could not load the recipient book: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
             Book::default()
         });
         let signing_store = agepony_core::signing::store::SigningStore::open(&config_dir)
             .unwrap_or_else(|e| {
-                status = Some(format!("Could not open the signing-key store: {e}"));
+                status = Some(tf(
+                    "Could not open the signing-key store: {0}",
+                    &[&crate::i18n::err(&e)],
+                ));
                 agepony_core::signing::store::SigningStore::open(&recovery_dir(&config_dir))
                     .or_else(|_| {
                         agepony_core::signing::store::SigningStore::open(&fresh_recovery_dir(
@@ -813,12 +839,18 @@ impl App {
             });
         let signers =
             agepony_core::signing::signers::Signers::load(&signers_path).unwrap_or_else(|e| {
-                status = Some(format!("Could not load the trusted-signers list: {e}"));
+                status = Some(tf(
+                    "Could not load the trusted-signers list: {0}",
+                    &[&crate::i18n::err(&e)],
+                ));
                 agepony_core::signing::signers::Signers::default()
             });
 
         let store = Store::open(&config_dir).unwrap_or_else(|e| {
-            status = Some(format!("Could not open the identity store: {e}"));
+            status = Some(tf(
+                "Could not open the identity store: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
             // An unreadable index must not take the whole app down, but it also
             // must not silently overwrite whatever is there. Opening a store
             // rooted at a scratch path keeps the app usable and leaves the real
@@ -835,22 +867,53 @@ impl App {
         match agepony_core::vault::reconcile(&store, &mut book) {
             Ok(s) if s.is_clean() => {}
             Ok(s) => {
-                let mut parts = Vec::new();
-                if s.added > 0 {
-                    parts.push(format!("added {} of your own recipient(s)", s.added));
-                }
-                if s.removed > 0 {
-                    parts.push(format!("dropped {} whose identity is gone", s.removed));
-                }
-                if s.updated > 0 {
-                    parts.push(format!("refreshed {}", s.updated));
-                }
-                status = Some(format!("Recipient book updated: {}", parts.join(", ")));
+                // One whole sentence for each mix of what changed, so each
+                // can be put into another language as it stands.
+                let (a, r, u) = (s.added, s.removed, s.updated);
+                status = Some(match (a > 0, r > 0, u > 0) {
+                    (true, true, true) => tf(
+                        "Recipient book updated: added {0} of your own recipient(s), \
+                         dropped {1} whose identity is gone, refreshed {2}",
+                        &[&a, &r, &u],
+                    ),
+                    (true, true, false) => tf(
+                        "Recipient book updated: added {0} of your own recipient(s), \
+                         dropped {1} whose identity is gone",
+                        &[&a, &r],
+                    ),
+                    (true, false, true) => tf(
+                        "Recipient book updated: added {0} of your own recipient(s), \
+                         refreshed {1}",
+                        &[&a, &u],
+                    ),
+                    (true, false, false) => tf(
+                        "Recipient book updated: added {0} of your own recipient(s)",
+                        &[&a],
+                    ),
+                    (false, true, true) => tf(
+                        "Recipient book updated: dropped {0} whose identity is gone, \
+                         refreshed {1}",
+                        &[&r, &u],
+                    ),
+                    (false, true, false) => tf(
+                        "Recipient book updated: dropped {0} whose identity is gone",
+                        &[&r],
+                    ),
+                    (false, false, _) => tf("Recipient book updated: refreshed {0}", &[&u]),
+                });
                 if let Err(e) = book.save(&book_path) {
-                    status = Some(format!("Could not save the recipient book: {e}"));
+                    status = Some(tf(
+                        "Could not save the recipient book: {0}",
+                        &[&crate::i18n::err(&e)],
+                    ));
                 }
             }
-            Err(e) => status = Some(format!("Could not reconcile the recipient book: {e}")),
+            Err(e) => {
+                status = Some(tf(
+                    "Could not reconcile the recipient book: {0}",
+                    &[&crate::i18n::err(&e)],
+                ));
+            }
         }
 
         let (lock, lock_broken) = match agepony_core::lock::AppLock::open(&config_dir) {
@@ -860,7 +923,7 @@ impl App {
             Err(e) => (
                 agepony_core::lock::AppLock::open(&config_dir.join("no-such-dir"))
                     .unwrap_or_else(|_| unreachable!()),
-                Some(e.to_string()),
+                Some(crate::i18n::err(&e)),
             ),
         };
         let locked = lock.is_set() || lock_broken.is_some();
@@ -871,7 +934,7 @@ impl App {
                 .and_then(|k| agepony_core::notes::Notes::open(&config_dir, k))
             {
                 Ok(n) => (Some(n), None),
-                Err(e) => (None, Some(e.to_string())),
+                Err(e) => (None, Some(crate::i18n::err(&e))),
             }
         };
 
@@ -896,6 +959,8 @@ impl App {
             recipients: RecipientsUi::default(),
             sign: SignState::default(),
             migrate: MigrateState::default(),
+            settings_page: 0,
+            language: prefs.language.clone(),
             moving: crate::panels::moving::MovingUi::default(),
             store,
             signing_store,
@@ -928,17 +993,32 @@ impl App {
         }
     }
 
+    /// Choose the interface language; `None` goes back to the system's.
+    pub fn set_language(&mut self, code: Option<&str>) {
+        self.language = code.map(str::to_owned);
+        match code {
+            Some(code) => crate::i18n::set_language(code),
+            None => crate::i18n::set_language(crate::i18n::system_language()),
+        }
+    }
+
     /// Save the recipient book, reporting failure in the status bar.
     pub fn save_book(&mut self) {
         if let Err(e) = self.book.save(&self.book_path) {
-            self.status = Some(format!("Could not save the recipient book: {e}"));
+            self.status = Some(tf(
+                "Could not save the recipient book: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
         }
     }
 
     /// Save the trusted-signers list, reporting failure in the status bar.
     pub fn save_signers(&mut self) {
         if let Err(e) = self.signers.save(&self.signers_path) {
-            self.status = Some(format!("Could not save the trusted-signers list: {e}"));
+            self.status = Some(tf(
+                "Could not save the trusted-signers list: {0}",
+                &[&crate::i18n::err(&e)],
+            ));
         }
     }
 
@@ -946,7 +1026,7 @@ impl App {
     pub fn report(&mut self, result: agepony_core::Result<String>) {
         self.status = Some(match result {
             Ok(msg) => msg,
-            Err(e) => e.to_string(),
+            Err(e) => crate::i18n::err(&e),
         });
     }
 }
@@ -1020,7 +1100,7 @@ impl App {
             }
             Err(e) => {
                 self.notes = None;
-                self.notes_error = Some(e.to_string());
+                self.notes_error = Some(crate::i18n::err(&e));
             }
         }
     }
@@ -1037,10 +1117,10 @@ impl App {
         // Each store first, so a store opened from a fallback still removes
         // what its own index points at...
         if let Err(e) = self.store.wipe() {
-            trouble = Some(e.to_string());
+            trouble = Some(crate::i18n::err(&e));
         }
         if let Err(e) = self.signing_store.wipe() {
-            trouble = Some(e.to_string());
+            trouble = Some(crate::i18n::err(&e));
         }
         // ...then everything in the settings folder, so nothing is left
         // behind: no empty lists, no recovery copies, no notes, no lock.
@@ -1048,7 +1128,7 @@ impl App {
             trouble = Some(e);
         }
         if let Err(e) = self.lock.wipe() {
-            trouble = Some(e.to_string());
+            trouble = Some(crate::i18n::err(&e));
         }
         // Fresh, empty stores in memory, as at a first launch. Nothing is
         // written until something is added.
@@ -1094,7 +1174,7 @@ impl App {
             Ok(k) => self.open_notes(k),
             Err(e) => {
                 self.notes = None;
-                self.notes_error = Some(e.to_string());
+                self.notes_error = Some(crate::i18n::err(&e));
             }
         }
         trouble
@@ -1120,35 +1200,55 @@ impl App {
                 let _ = self.wipe_everything();
             }
             Ok(agepony_core::lock::Attempt::Wrong { erase: true, .. }) => {
-                let noun = self.lock.kind().map_or("PIN", |k| k.noun());
+                let password = self.lock.kind() == Some(agepony_core::lock::SecretKind::Password);
                 let _ = self.wipe_everything();
-                self.status = Some(format!(
-                    "The {noun} was entered wrong {} times, so everything in AgePony was erased.",
-                    agepony_core::lock::ERASE_AFTER
-                ));
+                let times = agepony_core::lock::ERASE_AFTER;
+                self.status = Some(if password {
+                    tf(
+                        "The password was entered wrong {0} times, so everything in AgePony \
+                         was erased.",
+                        &[&times],
+                    )
+                } else {
+                    tf(
+                        "The PIN was entered wrong {0} times, so everything in AgePony was \
+                         erased.",
+                        &[&times],
+                    )
+                });
             }
             Ok(agepony_core::lock::Attempt::Wrong { failures, .. }) => {
-                let noun = self.lock.kind().map_or("PIN", |k| k.noun());
-                let mut msg = format!("Wrong {noun}.");
+                let password = self.lock.kind() == Some(agepony_core::lock::SecretKind::Password);
+                let wrong = if password {
+                    t("Wrong password.")
+                } else {
+                    t("Wrong PIN.")
+                };
+                let mut msg = wrong.to_owned();
                 let wait = self.lock.remaining_wait(now);
                 if wait > 0 {
-                    msg = format!(
-                        "Wrong {noun}. Too many wrong attempts. Try again in {}.",
-                        agepony_core::lock::describe_wait(wait)
-                    );
+                    // Two whole sentences side by side, each its own string.
+                    msg = format!("{wrong} {}", try_again_in(wait));
                 } else if self.lock.erase_after_failures() {
                     let left = agepony_core::lock::ERASE_AFTER.saturating_sub(failures);
-                    msg = format!("Wrong {noun}. {left} more wrong attempts erase everything.");
+                    msg = if password {
+                        tf(
+                            "Wrong password. {0} more wrong attempts erase everything.",
+                            &[&left],
+                        )
+                    } else {
+                        tf(
+                            "Wrong PIN. {0} more wrong attempts erase everything.",
+                            &[&left],
+                        )
+                    };
                 }
                 self.lock_message = Some(msg);
             }
             Ok(agepony_core::lock::Attempt::Wait(secs)) => {
-                self.lock_message = Some(format!(
-                    "Too many wrong attempts. Try again in {}.",
-                    agepony_core::lock::describe_wait(secs)
-                ));
+                self.lock_message = Some(try_again_in(secs));
             }
-            Err(e) => self.lock_message = Some(e.to_string()),
+            Err(e) => self.lock_message = Some(crate::i18n::err(&e)),
         }
     }
 
@@ -1199,9 +1299,8 @@ impl App {
         self.age_tab = AgeTab::Files;
         let added = crate::panels::files::add_paths(self, dropped);
         self.status = Some(match added {
-            0 => "Those files are already in the queue".to_owned(),
-            1 => "Added 1 file".to_owned(),
-            n => format!("Added {n} files"),
+            0 => t("Those files are already in the queue").to_owned(),
+            n => tn(n, "Added {0} file", "Added {0} files"),
         });
     }
 
@@ -1367,7 +1466,7 @@ impl App {
         painter.text(
             egui::pos2(rect.center().x, shield.bottom() + 26.0),
             egui::Align2::CENTER_CENTER,
-            "Drop files here",
+            t("Drop files here"),
             crate::theme::semibold(22.0),
             egui::Color32::WHITE,
         );
@@ -1388,6 +1487,7 @@ impl eframe::App for App {
                 show_qr: self.identities.show_qr,
                 theme: self.theme,
                 allow_screenshots: self.allow_screenshots,
+                language: self.language.clone(),
             },
         );
     }
@@ -1417,7 +1517,8 @@ impl eframe::App for App {
                     self.capture_error_shown = false;
                 }
                 Err(e) if !self.capture_error_shown => {
-                    self.status = Some(format!("Could not change screen capture protection: {e}"));
+                    self.status =
+                        Some(tf("Could not change screen capture protection: {0}", &[&e]));
                     self.capture_error_shown = true;
                 }
                 Err(_) => {}
@@ -1465,7 +1566,7 @@ impl eframe::App for App {
             }
             if job.finished {
                 let summary = job.summary();
-                self.status = Some(format!("Migration: {summary}"));
+                self.status = Some(tf("Migration: {0}", &[&summary]));
             }
         }
 
@@ -1507,7 +1608,7 @@ impl eframe::App for App {
                 ui.add_space(crate::theme::space::LG);
                 ui.separator();
                 ui.add_space(crate::theme::space::SM);
-                crate::theme::section(ui, "Identity");
+                crate::theme::section(ui, t("Identity"));
                 match self.store.active() {
                     Some(entry) => {
                         ui.add(
@@ -1521,15 +1622,15 @@ impl eframe::App for App {
                         ui.horizontal(|ui| {
                             if entry.kind.is_post_quantum() {
                                 ui.colored_label(crate::theme::PQ_BADGE, "◆")
-                                    .on_hover_text("Quantum-safe");
+                                    .on_hover_text(t("Quantum-safe"));
                             }
                             if entry.encrypted {
-                                ui.weak("passphrase");
+                                ui.weak(t("passphrase"));
                             }
                         });
                     }
                     None => {
-                        ui.weak("none yet");
+                        ui.weak(t("none yet"));
                     }
                 }
 
@@ -1552,10 +1653,10 @@ impl eframe::App for App {
                 .files
                 .running_caption()
                 .or_else(|| self.status.clone())
-                .unwrap_or_else(|| "Ready".to_owned());
+                .unwrap_or_else(|| t("Ready").to_owned());
             let detail = self.store.active().map_or_else(String::new, |e| {
                 if e.kind.is_post_quantum() {
-                    format!("{} · quantum-safe", e.label)
+                    tf("{0} · quantum-safe", &[&e.label])
                 } else {
                     e.label.clone()
                 }
@@ -1576,14 +1677,14 @@ impl eframe::App for App {
                     crate::theme::screen_head(
                         ui,
                         "AGE",
-                        "Encrypt and decrypt files and text with age.",
+                        t("Encrypt and decrypt files and text with age."),
                         |_ui| {},
                     );
                     ui.push_id("age-mode", |ui| {
                         ui.set_max_width(260.0);
                         let selected = self.age_mode as usize;
                         if let Some(i) =
-                            crate::theme::segmented(ui, &["Encrypt", "Decrypt"], selected)
+                            crate::theme::segmented(ui, &[t("Encrypt"), t("Decrypt")], selected)
                         {
                             self.age_mode = if i == 1 {
                                 AgeMode::Decrypt
@@ -1596,7 +1697,9 @@ impl eframe::App for App {
                     ui.push_id("age-kind", |ui| {
                         ui.set_max_width(260.0);
                         let selected = self.age_tab as usize;
-                        if let Some(i) = crate::theme::segmented(ui, &["Files", "Text"], selected) {
+                        if let Some(i) =
+                            crate::theme::segmented(ui, &[t("Files"), t("Text")], selected)
+                        {
                             self.age_tab = if i == 1 { AgeTab::Text } else { AgeTab::Files };
                         }
                     });
@@ -1618,8 +1721,8 @@ impl eframe::App for App {
                 Tab::Identities => {
                     crate::theme::screen_head(
                         ui,
-                        "Identities",
-                        "Your age keys, SSH signing keys, recipients, and trusted signers.",
+                        t("Identities"),
+                        t("Your age keys, SSH signing keys, recipients, and trusted signers."),
                         |_ui| {},
                     );
                     ui.push_id("id-family", |ui| {
@@ -1635,15 +1738,15 @@ impl eframe::App for App {
                     });
                     ui.add_space(crate::theme::space::SM);
                     let public_label = if self.id_family == IdFamily::Age {
-                        "Recipients"
+                        t("Recipients")
                     } else {
-                        "Signers"
+                        t("Signers")
                     };
                     ui.push_id("id-section", |ui| {
                         ui.set_max_width(260.0);
                         let selected = self.id_section as usize;
                         if let Some(i) =
-                            crate::theme::segmented(ui, &["Identities", public_label], selected)
+                            crate::theme::segmented(ui, &[t("Identities"), public_label], selected)
                         {
                             self.id_section = if i == 1 {
                                 IdSection::Public
@@ -1676,7 +1779,30 @@ impl eframe::App for App {
 /// A short human label for an identity kind, used in more than one panel.
 #[must_use]
 pub fn kind_label(kind: Kind) -> &'static str {
-    kind.label()
+    match kind {
+        Kind::X25519 => t("classic"),
+        Kind::PostQuantum => t("post-quantum"),
+    }
+}
+
+/// "Too many wrong attempts. Try again in 5 minutes.", worded whole for each
+/// unit. The steps are those of [`agepony_core::lock::describe_wait`].
+fn try_again_in(secs: u64) -> String {
+    let secs = secs.max(1);
+    if secs < 90 {
+        tn(
+            usize::try_from(secs).unwrap_or(usize::MAX),
+            "Too many wrong attempts. Try again in {0} second.",
+            "Too many wrong attempts. Try again in {0} seconds.",
+        )
+    } else if secs < 3600 {
+        tf(
+            "Too many wrong attempts. Try again in {0} minutes.",
+            &[&secs.div_ceil(60)],
+        )
+    } else {
+        t("Too many wrong attempts. Try again in 1 hour.").to_owned()
+    }
 }
 
 /// How to write the command modifier for this platform, for hover hints.
@@ -1685,7 +1811,7 @@ pub fn command_symbol() -> &'static str {
     if cfg!(target_os = "macos") {
         "⌘"
     } else {
-        "Ctrl+"
+        t("Ctrl+")
     }
 }
 

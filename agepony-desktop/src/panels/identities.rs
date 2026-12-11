@@ -1,6 +1,7 @@
 //! Identities panel: the store, rendered.
 
 use crate::app::App;
+use crate::i18n::{t, tf};
 use crate::theme;
 use age::secrecy::SecretString;
 use agepony_core::signing::store::SigningKind;
@@ -8,32 +9,32 @@ use agepony_core::store::Kind;
 
 /// Draw the panel.
 pub fn show_age(app: &mut App, ui: &mut egui::Ui) {
-    theme::heading(ui, "AGE identities");
-    ui.weak(format!("Stored in {}", app.config_dir.display()));
+    theme::heading(ui, t("AGE identities"));
+    ui.weak(tf("Stored in {0}", &[&app.config_dir.display()]));
     ui.add_space(8.0);
 
     let (named, ready) = name_fields(app, ui);
     ui.horizontal(|ui| {
-        if theme::primary_button_enabled(ui, "Generate classic", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Generate classic"), ready).clicked() {
             generate(app, Kind::X25519);
         }
-        if theme::primary_button_enabled(ui, "Generate post-quantum", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Generate post-quantum"), ready).clicked() {
             generate(app, Kind::PostQuantum);
         }
-        if theme::primary_button_enabled(ui, "Import from file…", named).clicked() {
+        if theme::primary_button_enabled(ui, t("Import from file…"), named).clicked() {
             import(app);
         }
     });
     if !named {
-        ui.weak("Give the identity a label first.");
+        ui.weak(t("Give the identity a label first."));
     }
     ui.horizontal_wrapped(|ui| {
         ui.colored_label(theme::PQ_BADGE, "◆");
-        ui.weak(
+        ui.weak(t(
             "Post-quantum identities use the mlkem768x25519 recipient, the same one AgePony \
              on iOS and Android uses. A file encrypted to one cannot also carry a classic \
              recipient — the weakest recipient would set the bar.",
-        );
+        ));
     });
     protect_and_import_hints(app, ui);
 
@@ -44,7 +45,7 @@ pub fn show_age(app: &mut App, ui: &mut egui::Ui) {
     if app.store.entries().is_empty() {
         theme::empty_state(
             ui,
-            "No identities yet. Generate one above, or import an existing identity file.",
+            t("No identities yet. Generate one above, or import an existing identity file."),
         );
     } else {
         list(app, ui);
@@ -58,27 +59,27 @@ pub fn show_age(app: &mut App, ui: &mut egui::Ui) {
 }
 
 pub fn show_ssh(app: &mut App, ui: &mut egui::Ui) {
-    theme::heading(ui, "SSH signing keys");
-    ui.weak("For signing on the SSHSIG screen. These cannot decrypt.");
+    theme::heading(ui, t("SSH signing keys"));
+    ui.weak(t("For signing on the SSHSIG screen. These cannot decrypt."));
     ui.add_space(8.0);
 
     let (named, ready) = name_fields(app, ui);
     ui.horizontal(|ui| {
-        if theme::primary_button_enabled(ui, "Generate SSH · Ed25519", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Generate SSH · Ed25519"), ready).clicked() {
             generate_ssh(app, SigningKind::Ed25519);
         }
-        if theme::primary_button_enabled(ui, "Generate SSH · RSA", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Generate SSH · RSA"), ready).clicked() {
             generate_ssh(app, SigningKind::Rsa);
         }
-        if theme::primary_button_enabled(ui, "Generate SSH · ML-DSA", ready).clicked() {
+        if theme::primary_button_enabled(ui, t("Generate SSH · ML-DSA"), ready).clicked() {
             generate_ssh(app, SigningKind::MldsaEd25519);
         }
-        if theme::primary_button_enabled(ui, "Import SSH key…", named).clicked() {
+        if theme::primary_button_enabled(ui, t("Import SSH key…"), named).clicked() {
             import_ssh(app);
         }
     });
     if !named {
-        ui.weak("Give the key a label first.");
+        ui.weak(t("Give the key a label first."));
     }
     protect_and_import_hints(app, ui);
 
@@ -87,7 +88,7 @@ pub fn show_ssh(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(8.0);
 
     if app.signing_store.entries().is_empty() {
-        theme::empty_state(ui, "No signing keys yet. Generate or import one above.");
+        theme::empty_state(ui, t("No signing keys yet. Generate or import one above."));
     } else {
         ssh_list(app, ui);
     }
@@ -98,55 +99,57 @@ pub fn show_ssh(app: &mut App, ui: &mut egui::Ui) {
 /// The desktop's own identity is the channel: only the machine holding that
 /// private key can read what the phone sends. No OTP, no server, no pairing.
 fn porting(app: &mut App, ui: &mut egui::Ui) {
-    theme::heading(ui, "Port an identity from your phone");
+    theme::heading(ui, t("Port an identity from your phone"));
     ui.add_space(4.0);
 
     let Some(active) = app.store.active().cloned() else {
-        ui.weak("Generate or import an identity first — this machine needs one to receive with.");
+        ui.weak(t(
+            "Generate or import an identity first — this machine needs one to receive with.",
+        ));
         return;
     };
 
     ui.horizontal_wrapped(|ui| {
-        ui.weak("Show this to your phone, encrypt the phone's identity to it, then bring the file back here.");
+        ui.weak(t("Show this to your phone, encrypt the phone's identity to it, then bring the file back here."));
     });
     ui.add_space(4.0);
 
     ui.horizontal(|ui| {
-        ui.label("Receiving as");
+        ui.label(t("Receiving as"));
         ui.strong(&active.label);
         if active.kind.is_post_quantum() {
-            ui.colored_label(theme::PQ_BADGE, "◆ quantum-safe transfer");
+            ui.colored_label(theme::PQ_BADGE, t("◆ quantum-safe transfer"));
         }
     });
 
     if !active.kind.is_post_quantum() {
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(theme::DANGER, "⚠");
-            ui.weak(
+            ui.weak(t(
                 "This transfer is only classically protected. Anyone who records the file \
                  today could read it with a quantum computer later — and it contains a \
                  private key. Set a post-quantum identity active before porting.",
-            );
+            ));
         });
     }
 
-    if theme::key_block(ui, Some("This machine's recipient"), &active.recipient) {
-        app.status = Some("Recipient copied".to_owned());
+    if theme::key_block(ui, Some(t("This machine's recipient")), &active.recipient) {
+        app.status = Some(t("Recipient copied").to_owned());
     }
 
     ui.horizontal(|ui| {
-        if theme::secondary_button(ui, "Save to file…").clicked() {
+        if theme::secondary_button(ui, t("Save to file…")).clicked() {
             save_recipient(app, &active.label, &active.recipient);
         }
         let label = if app.identities.show_qr {
-            "Hide QR code"
+            t("Hide QR code")
         } else {
-            "Show QR code"
+            t("Show QR code")
         };
         if theme::secondary_button(ui, label).clicked() {
             app.identities.show_qr = !app.identities.show_qr;
         }
-        if theme::primary_button(ui, "Import ported file…").clicked() {
+        if theme::primary_button(ui, t("Import ported file…")).clicked() {
             receive(app, &active.id);
         }
     });
@@ -173,7 +176,7 @@ fn qr_code(app: &mut App, ui: &mut egui::Ui, recipient: &str) {
     let Some((_, rendered)) = app.identities.qr.as_ref() else {
         ui.colored_label(
             theme::DANGER,
-            "That recipient is too long to fit in a QR code.",
+            t("That recipient is too long to fit in a QR code."),
         );
         return;
     };
@@ -185,18 +188,17 @@ fn qr_code(app: &mut App, ui: &mut egui::Ui, recipient: &str) {
             .fit_to_exact_size(egui::vec2(size, size))
             .texture_options(egui::TextureOptions::NEAREST),
     );
-    ui.weak(format!(
-        "{} modules square · {} characters encoded",
-        rendered.modules,
-        rendered.encoded.len()
+    ui.weak(tf(
+        "{0} modules square · {1} characters encoded",
+        &[&rendered.modules, &rendered.encoded.len()],
     ));
 
     if rendered.is_dense() {
         ui.horizontal_wrapped(|ui| {
-            ui.weak(
+            ui.weak(t(
                 "That is a dense code — a post-quantum public key is 1216 bytes. Hold the \
                  phone steady and close, or use Save to file and send it across another way.",
-            );
+            ));
         });
     }
 }
@@ -208,16 +210,16 @@ fn save_recipient(app: &mut App, label: &str, recipient: &str) {
     else {
         return;
     };
-    let body = format!("# AgePony Desktop — {label}\n{recipient}\n");
+    let body = format!("# {} — {}\n{}\n", "AgePony Desktop", label, recipient);
     app.status = Some(match std::fs::write(&path, body) {
-        Ok(()) => format!("Wrote {}", path.display()),
+        Ok(()) => tf("Wrote {0}", &[&path.display()]),
         Err(e) => e.to_string(),
     });
 }
 
 fn receive(app: &mut App, active_id: &str) {
     let Some(path) = rfd::FileDialog::new()
-        .add_filter("age files", &["age", "txt"])
+        .add_filter(t("age files"), &["age", "txt"])
         .pick_file()
     else {
         return;
@@ -231,8 +233,9 @@ fn receive(app: &mut App, active_id: &str) {
     let identities = match app.store.load(active_id, passphrase.as_ref()) {
         Ok(k) => k,
         Err(e) => {
-            app.status = Some(format!(
-                "Could not unlock the receiving identity: {e}. Tick “Protect with a passphrase” above and enter it, then try again."
+            app.status = Some(tf(
+                "Could not unlock the receiving identity: {0}. Tick “Protect with a passphrase” above and enter it, then try again.",
+                &[&crate::i18n::err(&e)],
             ));
             return;
         }
@@ -241,22 +244,23 @@ fn receive(app: &mut App, active_id: &str) {
     match agepony_core::porting::open(&path, &identities) {
         Ok(ported) => {
             if let Some(existing) = app.store.find_by_recipient(&ported.recipient) {
-                app.status = Some(format!(
-                    "That identity is already here, stored as “{}”.",
-                    existing.label
+                app.status = Some(tf(
+                    "That identity is already here, stored as “{0}”.",
+                    &[&existing.label],
                 ));
                 return;
             }
             let label = ported
                 .suggested_label
                 .clone()
-                .unwrap_or_else(|| "Ported identity".to_owned());
+                .unwrap_or_else(|| t("Ported identity").to_owned());
             app.status = None;
             app.identities.pending_port = Some(crate::app::PendingPort { ported, label });
         }
         Err(e) => {
-            app.status = Some(format!(
-                "Could not open that file: {e}. Check the phone encrypted it to the recipient shown above."
+            app.status = Some(tf(
+                "Could not open that file: {0}. Check the phone encrypted it to the recipient shown above.",
+                &[&crate::i18n::err(&e)],
             ));
         }
     }
@@ -273,28 +277,28 @@ fn pending(app: &mut App, ui: &mut egui::Ui) {
     if let Some(port) = app.identities.pending_port.as_mut() {
         ui.add_space(8.0);
         theme::card(ui, |ui| {
-            ui.strong("An identity arrived");
+            ui.strong(t("An identity arrived"));
             ui.horizontal(|ui| {
                 ui.weak(crate::app::kind_label(port.ported.kind));
                 if port.ported.kind.is_post_quantum() {
                     theme::pq_badge(ui);
                 }
             });
-            theme::key_block(ui, Some("Recipient"), &port.ported.recipient);
+            theme::key_block(ui, Some(t("Recipient")), &port.ported.recipient);
             ui.horizontal(|ui| {
-                ui.label("Store it as");
+                ui.label(t("Store it as"));
                 ui.add(egui::TextEdit::singleline(&mut port.label).desired_width(220.0));
             });
             ui.horizontal(|ui| {
                 install =
-                    theme::primary_button_enabled(ui, "Install", !port.label.trim().is_empty())
+                    theme::primary_button_enabled(ui, t("Install"), !port.label.trim().is_empty())
                         .clicked();
-                cancel = theme::destructive_button(ui, "Discard").clicked();
+                cancel = theme::destructive_button(ui, t("Discard")).clicked();
             });
-            ui.weak(
+            ui.weak(t(
                 "Delete the transfer file once this is installed — it holds a private key, \
                  readable by this machine.",
-            );
+            ));
         });
     }
 
@@ -311,34 +315,34 @@ fn pending(app: &mut App, ui: &mut egui::Ui) {
                 &port.label,
                 protect.as_ref(),
             )
-            .map(|e| format!("Installed {}", e.label));
+            .map(|e| tf("Installed {0}", &[&e.label]));
             app.save_book();
             app.report(result);
         }
     } else if cancel {
         // Dropping it zeroizes the key material it was holding.
         app.identities.pending_port = None;
-        app.status = Some("Discarded".to_owned());
+        app.status = Some(t("Discarded").to_owned());
     }
 }
 
 fn name_fields(app: &mut App, ui: &mut egui::Ui) -> (bool, bool) {
     ui.horizontal(|ui| {
-        ui.label("Label");
+        ui.label(t("Label"));
         ui.add(
             egui::TextEdit::singleline(&mut app.identities.label)
-                .hint_text("Laptop")
+                .hint_text(t("Laptop"))
                 .desired_width(200.0),
         );
     });
 
     ui.horizontal(|ui| {
-        ui.checkbox(&mut app.identities.protect, "Protect with a passphrase");
+        ui.checkbox(&mut app.identities.protect, t("Protect with a passphrase"));
         if app.identities.protect {
             ui.add(
                 egui::TextEdit::singleline(&mut app.identities.passphrase)
                     .password(true)
-                    .hint_text("Passphrase")
+                    .hint_text(t("Passphrase"))
                     .desired_width(220.0),
             );
         }
@@ -352,16 +356,16 @@ fn name_fields(app: &mut App, ui: &mut egui::Ui) -> (bool, bool) {
 fn protect_and_import_hints(app: &mut App, ui: &mut egui::Ui) {
     if app.identities.protect {
         ui.horizontal_wrapped(|ui| {
-            ui.weak(
+            ui.weak(t(
                 "A protected identity file is an ordinary age file, so `age -d` and the \
                  mobile apps can open it. There is no recovery if you forget the passphrase.",
-            );
+            ));
         });
     }
 
     if !app.identities.import_passphrase.is_empty() {
         ui.horizontal(|ui| {
-            ui.label("Passphrase for the file being imported");
+            ui.label(t("Passphrase for the file being imported"));
             ui.add(
                 egui::TextEdit::singleline(&mut app.identities.import_passphrase)
                     .password(true)
@@ -374,8 +378,14 @@ fn protect_and_import_hints(app: &mut App, ui: &mut egui::Ui) {
 fn list(app: &mut App, ui: &mut egui::Ui) {
     // Collect first: the loop mutates the store, and holding a borrow across
     // that is exactly the thing the borrow checker exists to stop.
-    let entries: Vec<_> = app.store.entries().to_vec();
+    let all: Vec<_> = app.store.entries().to_vec();
     let active = app.store.active_id().map(str::to_owned);
+    let needle = search_field(ui, &mut app.identities.search, all.len());
+    let entries = all.into_iter().filter(|e| {
+        needle.is_empty()
+            || e.label.to_lowercase().contains(&needle)
+            || e.recipient.to_lowercase().contains(&needle)
+    });
 
     for entry in entries {
         let is_active = active.as_deref() == Some(entry.id.as_str());
@@ -391,35 +401,34 @@ fn list(app: &mut App, ui: &mut egui::Ui) {
                     theme::passphrase_badge(ui);
                 }
                 if is_active {
-                    ui.colored_label(theme::ACCENT, "active");
+                    ui.colored_label(theme::ACCENT, t("active"));
                 }
             });
 
-            ui.weak(format!(
-                "{} · created {}",
-                crate::app::kind_label(entry.kind),
-                entry.created
+            ui.weak(tf(
+                "{0} · created {1}",
+                &[&crate::app::kind_label(entry.kind), &entry.created],
             ));
 
-            if theme::key_block(ui, Some("Recipient"), &entry.recipient) {
-                app.status = Some(format!("Copied the recipient for {}", entry.label));
+            if theme::key_block(ui, Some(t("Recipient")), &entry.recipient) {
+                app.status = Some(tf("Copied the recipient for {0}", &[&entry.label]));
             }
 
             ui.horizontal(|ui| {
-                if !is_active && theme::secondary_button(ui, "Set active").clicked() {
+                if !is_active && theme::secondary_button(ui, t("Set active")).clicked() {
                     let result = app
                         .store
                         .set_active(&entry.id)
-                        .map(|()| format!("{} is now the active identity", entry.label));
+                        .map(|()| tf("{0} is now the active identity", &[&entry.label]));
                     app.report(result);
                 }
-                if theme::secondary_button(ui, "Rename").clicked() {
+                if theme::secondary_button(ui, t("Rename")).clicked() {
                     app.identities.renaming = Some((entry.id.clone(), entry.label.clone()));
                 }
-                if theme::secondary_button(ui, "Export…").clicked() {
+                if theme::secondary_button(ui, t("Export…")).clicked() {
                     export(app, &entry.id, &entry.label, entry.encrypted);
                 }
-                if theme::destructive_button(ui, "Delete…").clicked() {
+                if theme::destructive_button(ui, t("Delete…")).clicked() {
                     app.identities.deleting = Some((entry.id.clone(), String::new()));
                 }
             });
@@ -443,10 +452,10 @@ fn rename_row(app: &mut App, ui: &mut egui::Ui, id: &str) {
     let mut cancel = false;
     if let Some((_, text)) = app.identities.renaming.as_mut() {
         ui.horizontal(|ui| {
-            ui.label("New label");
+            ui.label(t("New label"));
             ui.add(egui::TextEdit::singleline(text).desired_width(200.0));
-            commit = theme::primary_button(ui, "Save").clicked();
-            cancel = theme::secondary_button(ui, "Cancel").clicked();
+            commit = theme::primary_button(ui, t("Save")).clicked();
+            cancel = theme::secondary_button(ui, t("Cancel")).clicked();
         });
     }
 
@@ -455,7 +464,7 @@ fn rename_row(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let result = app
                 .store
                 .rename(&id, &text)
-                .map(|()| format!("Renamed to {text}"));
+                .map(|()| tf("Renamed to {0}", &[&text]));
             app.report(result);
         }
     } else if cancel {
@@ -470,40 +479,43 @@ fn recently_deleted(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     ui.add_space(12.0);
-    egui::CollapsingHeader::new(format!("Recently deleted ({})", trashed.len())).show(ui, |ui| {
+    egui::CollapsingHeader::new(tf("Recently deleted ({0})", &[&trashed.len()])).show(ui, |ui| {
         ui.weak(
-            "Restoring an identity brings its private key back. Removed for good, it and              anything encrypted only to it cannot be recovered.",
+            t("Restoring an identity brings its private key back. Removed for good, it and anything encrypted only to it cannot be recovered."),
         );
         ui.add_space(4.0);
-        for t in trashed {
+        for item in trashed {
             theme::card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    theme::avatar(ui, &t.entry.recipient, &t.entry.label);
-                    ui.strong(&t.entry.label);
-                    if t.entry.kind.is_post_quantum() {
+                    theme::avatar(ui, &item.entry.recipient, &item.entry.label);
+                    ui.strong(&item.entry.label);
+                    if item.entry.kind.is_post_quantum() {
                         theme::pq_badge(ui);
                     }
                 });
-                ui.weak(format!("deleted {}", t.deleted_at));
+                ui.weak(tf("deleted {0}", &[&item.deleted_at]));
                 ui.horizontal(|ui| {
-                    if theme::secondary_button(ui, "Restore").clicked() {
+                    if theme::secondary_button(ui, t("Restore")).clicked() {
                         let r = agepony_core::vault::restore(
                             &mut app.store,
                             &mut app.book,
-                            &t.entry.id,
+                            &item.entry.id,
                         )
-                        .map(|()| format!("Restored {}", t.entry.label));
+                        .map(|()| tf("Restored {0}", &[&item.entry.label]));
                         app.save_book();
                         app.report(r);
                     }
-                    if theme::destructive_button(ui, "Delete forever").clicked() {
-                        match app.store.purge(&t.entry.id) {
+                    if theme::destructive_button(ui, t("Delete forever")).clicked() {
+                        match app.store.purge(&item.entry.id) {
                             Ok(()) => {
-                                app.status = Some(format!("Removed {} for good", t.entry.label));
+                                app.status = Some(tf("Removed {0} for good", &[&item.entry.label]));
                             }
                             Err(e) => {
                                 app.status =
-                                    Some(format!("Could not remove {}: {e}", t.entry.label));
+                                    Some(tf(
+                                    "Could not remove {0}: {1}",
+                                    &[&item.entry.label, &crate::i18n::err(&e)],
+                                ));
                             }
                         }
                     }
@@ -511,10 +523,10 @@ fn recently_deleted(app: &mut App, ui: &mut egui::Ui) {
             });
             ui.add_space(4.0);
         }
-        if theme::secondary_button(ui, "Empty recycle bin").clicked() {
+        if theme::secondary_button(ui, t("Empty recycle bin")).clicked() {
             match app.store.empty_trash() {
-                Ok(()) => app.status = Some("Emptied the recycle bin".to_string()),
-                Err(e) => app.status = Some(format!("Could not empty the recycle bin: {e}")),
+                Ok(()) => app.status = Some(t("Emptied the recycle bin").to_string()),
+                Err(e) => app.status = Some(tf("Could not empty the recycle bin: {0}", &[&crate::i18n::err(&e)])),
             }
         }
     });
@@ -533,22 +545,24 @@ fn delete_row(app: &mut App, ui: &mut egui::Ui, id: &str, label: &str) {
     if let Some((_, typed)) = app.identities.deleting.as_mut() {
         ui.colored_label(
             theme::DANGER,
-            format!(
-                "Deleting moves {label} to Recently deleted, where you can restore it for 30 days. After that, or if you remove it for good, anything encrypted only to it becomes unreadable. Its recipient is dropped from your book until you restore it."
+            tf(
+                "Deleting moves {0} to Recently deleted, where you can restore it for 30 days. After that, or if you remove it for good, anything encrypted only to it becomes unreadable. Its recipient is dropped from your book until you restore it.",
+                &[&label],
             ),
         );
         ui.horizontal(|ui| {
-            ui.label(format!("Type “{label}” to confirm"));
+            ui.label(tf("Type “{0}” to confirm", &[&label]));
             ui.add(egui::TextEdit::singleline(typed).desired_width(200.0));
-            confirmed = typed.trim() == label && theme::destructive_button(ui, "Delete").clicked();
-            cancel = theme::secondary_button(ui, "Cancel").clicked();
+            confirmed =
+                typed.trim() == label && theme::destructive_button(ui, t("Delete")).clicked();
+            cancel = theme::secondary_button(ui, t("Cancel")).clicked();
         });
     }
 
     if confirmed {
         if let Some((id, _)) = app.identities.deleting.take() {
             let result = agepony_core::vault::soft_delete(&mut app.store, &mut app.book, &id)
-                .map(|()| format!("Moved {label} to Recently deleted"));
+                .map(|()| tf("Moved {0} to Recently deleted", &[&label]));
             app.save_book();
             app.report(result);
         }
@@ -557,12 +571,36 @@ fn delete_row(app: &mut App, ui: &mut egui::Ui, id: &str, label: &str) {
     }
 }
 
+/// A search box over a list of keys, once the list is long enough to want
+/// one. Returns what to match, lower-cased; empty matches everything.
+fn search_field(ui: &mut egui::Ui, text: &mut String, count: usize) -> String {
+    const WORTH_SEARCHING: usize = 6;
+    if count < WORTH_SEARCHING {
+        // A filter left over from a longer list must not hide what is left.
+        text.clear();
+        return String::new();
+    }
+    ui.horizontal(|ui| {
+        ui.label(t("Search"));
+        ui.add(egui::TextEdit::singleline(text).desired_width(240.0));
+    });
+    ui.add_space(theme::space::SM);
+    text.trim().to_lowercase()
+}
+
 /// The SSH signing keys, listed below the age identities.
 fn ssh_list(app: &mut App, ui: &mut egui::Ui) {
-    let entries = app.signing_store.entries().to_vec();
-    if entries.is_empty() {
+    let all = app.signing_store.entries().to_vec();
+    if all.is_empty() {
         return;
     }
+    let needle = search_field(ui, &mut app.identities.ssh_search, all.len());
+    let entries = all.into_iter().filter(|e| {
+        needle.is_empty()
+            || e.label.to_lowercase().contains(&needle)
+            || e.public_line.to_lowercase().contains(&needle)
+            || e.fingerprint.to_lowercase().contains(&needle)
+    });
 
     for entry in entries {
         theme::card(ui, |ui| {
@@ -573,7 +611,7 @@ fn ssh_list(app: &mut App, ui: &mut egui::Ui) {
                     theme::passphrase_badge(ui);
                 }
             });
-            ui.weak(format!("created {}", entry.created));
+            ui.weak(tf("created {0}", &[&entry.created]));
             ui.add(
                 egui::Label::new(
                     egui::RichText::new(&entry.fingerprint)
@@ -591,17 +629,17 @@ fn ssh_list(app: &mut App, ui: &mut egui::Ui) {
                 .wrap(),
             );
             ui.horizontal(|ui| {
-                if theme::secondary_button(ui, "Copy public key").clicked() {
+                if theme::secondary_button(ui, t("Copy public key")).clicked() {
                     ui.ctx().copy_text(entry.public_line.clone());
-                    app.status = Some("Public key copied.".to_owned());
+                    app.status = Some(t("Public key copied.").to_owned());
                 }
-                if theme::secondary_button(ui, "Export…").clicked() {
+                if theme::secondary_button(ui, t("Export…")).clicked() {
                     export_ssh_public(app, &entry.label, &entry.public_line);
                 }
-                if theme::secondary_button(ui, "Rename").clicked() {
+                if theme::secondary_button(ui, t("Rename")).clicked() {
                     app.identities.ssh_renaming = Some((entry.id.clone(), entry.label.clone()));
                 }
-                if theme::destructive_button(ui, "Delete…").clicked() {
+                if theme::destructive_button(ui, t("Delete…")).clicked() {
                     app.identities.ssh_deleting = Some((entry.id.clone(), String::new()));
                 }
             });
@@ -625,8 +663,8 @@ fn export_ssh_public(app: &mut App, label: &str, public_line: &str) {
         format!("{public_line}\n")
     };
     match std::fs::write(&dest, body) {
-        Ok(()) => app.status = Some(format!("Exported {label}'s public key")),
-        Err(e) => app.status = Some(format!("Could not export the public key: {e}")),
+        Ok(()) => app.status = Some(tf("Exported {0}'s public key", &[&label])),
+        Err(e) => app.status = Some(tf("Could not export the public key: {0}", &[&e])),
     }
 }
 
@@ -641,10 +679,10 @@ fn ssh_rename_row(app: &mut App, ui: &mut egui::Ui, id: &str) {
     let mut cancel = false;
     if let Some((_, text)) = app.identities.ssh_renaming.as_mut() {
         ui.horizontal(|ui| {
-            ui.label("New label");
+            ui.label(t("New label"));
             ui.add(egui::TextEdit::singleline(text).desired_width(200.0));
-            commit = theme::primary_button(ui, "Save").clicked();
-            cancel = theme::secondary_button(ui, "Cancel").clicked();
+            commit = theme::primary_button(ui, t("Save")).clicked();
+            cancel = theme::secondary_button(ui, t("Cancel")).clicked();
         });
     }
     if commit {
@@ -652,7 +690,7 @@ fn ssh_rename_row(app: &mut App, ui: &mut egui::Ui, id: &str) {
             let result = app
                 .signing_store
                 .rename(&id, &text)
-                .map(|()| format!("Renamed to {text}"));
+                .map(|()| tf("Renamed to {0}", &[&text]));
             app.report(result);
         }
     } else if cancel {
@@ -672,13 +710,17 @@ fn ssh_delete_row(app: &mut App, ui: &mut egui::Ui, id: &str, label: &str) {
     if let Some((_, typed)) = app.identities.ssh_deleting.as_mut() {
         ui.colored_label(
             theme::DANGER,
-            format!("Deleting {label} removes its private key. You will not be able to sign with it again."),
+            tf(
+                "Deleting {0} removes its private key. You will not be able to sign with it again.",
+                &[&label],
+            ),
         );
         ui.horizontal(|ui| {
-            ui.label(format!("Type “{label}” to confirm"));
+            ui.label(tf("Type “{0}” to confirm", &[&label]));
             ui.add(egui::TextEdit::singleline(typed).desired_width(200.0));
-            confirmed = typed.trim() == label && theme::destructive_button(ui, "Delete").clicked();
-            cancel = theme::secondary_button(ui, "Cancel").clicked();
+            confirmed =
+                typed.trim() == label && theme::destructive_button(ui, t("Delete")).clicked();
+            cancel = theme::secondary_button(ui, t("Cancel")).clicked();
         });
     }
     if confirmed {
@@ -686,7 +728,7 @@ fn ssh_delete_row(app: &mut App, ui: &mut egui::Ui, id: &str, label: &str) {
             let result = app
                 .signing_store
                 .delete(&id)
-                .map(|()| format!("Deleted {label}"));
+                .map(|()| tf("Deleted {0}", &[&label]));
             app.report(result);
         }
     } else if cancel {
@@ -705,7 +747,7 @@ fn generate_ssh(app: &mut App, kind: SigningKind) {
     let result = app
         .signing_store
         .generate(&label, kind, passphrase.as_ref())
-        .map(|e| format!("Generated {} ({})", e.label, e.kind.label()));
+        .map(|e| tf("Generated {0} ({1})", &[&e.label, &e.kind.label()]));
 
     if result.is_ok() {
         app.identities.label.clear();
@@ -722,7 +764,7 @@ fn import_ssh(app: &mut App) {
     let text = match std::fs::read_to_string(&source) {
         Ok(t) => t,
         Err(e) => {
-            app.status = Some(format!("Couldn't read the key file: {e}"));
+            app.status = Some(tf("Couldn't read the key file: {0}", &[&e]));
             return;
         }
     };
@@ -744,7 +786,7 @@ fn import_ssh(app: &mut App) {
             app.identities.passphrase.clear();
             app.identities.import_passphrase.clear();
             app.identities.protect = false;
-            app.status = Some(format!("Imported {} ({})", e.label, e.kind.label()));
+            app.status = Some(tf("Imported {0} ({1})", &[&e.label, &e.kind.label()]));
         }
         Err(agepony_core::CoreError::PassphraseRequired) => {
             // Surface the passphrase field (protect_and_import_hints shows it when non-empty).
@@ -752,11 +794,11 @@ fn import_ssh(app: &mut App) {
                 app.identities.import_passphrase = " ".to_owned();
             }
             app.status = Some(
-                "That key is passphrase protected. Enter its passphrase, then import again."
+                t("That key is passphrase protected. Enter its passphrase, then import again.")
                     .to_owned(),
             );
         }
-        Err(e) => app.status = Some(e.to_string()),
+        Err(e) => app.status = Some(crate::i18n::err(&e)),
     }
 }
 
@@ -775,10 +817,9 @@ fn generate(app: &mut App, kind: Kind) {
         passphrase.as_ref(),
     )
     .map(|e| {
-        format!(
-            "Created {} ({}) — its recipient is in your book, so you can encrypt to yourself",
-            e.label,
-            crate::app::kind_label(e.kind)
+        tf(
+            "Created {0} ({1}) — its recipient is in your book, so you can encrypt to yourself",
+            &[&e.label, &crate::app::kind_label(e.kind)],
         )
     });
     app.save_book();
@@ -805,7 +846,7 @@ fn import(app: &mut App) {
     if needs_passphrase && app.identities.import_passphrase.is_empty() {
         app.identities.import_passphrase = " ".to_owned();
         app.status = Some(
-            "That identity file is passphrase protected. Enter its passphrase, then import again."
+            t("That identity file is passphrase protected. Enter its passphrase, then import again.")
                 .to_owned(),
         );
         return;
@@ -827,7 +868,12 @@ fn import(app: &mut App) {
             source_passphrase.as_ref(),
             passphrase.as_ref(),
         )
-        .map(|e| format!("Imported {} ({})", e.label, crate::app::kind_label(e.kind)));
+        .map(|e| {
+            tf(
+                "Imported {0} ({1})",
+                &[&e.label, &crate::app::kind_label(e.kind)],
+            )
+        });
 
     if result.is_ok() {
         app.identities.label.clear();
@@ -850,9 +896,12 @@ fn export(app: &mut App, id: &str, label: &str, encrypted: bool) {
 
     let result = app.store.export(id, &destination).map(|()| {
         if encrypted {
-            format!("Exported {label}, still passphrase protected")
+            tf("Exported {0}, still passphrase protected", &[&label])
         } else {
-            format!("Exported {label} — this file contains an unprotected secret key")
+            tf(
+                "Exported {0} — this file contains an unprotected secret key",
+                &[&label],
+            )
         }
     });
     app.report(result);

@@ -232,8 +232,12 @@ pub fn collect_backup(
 pub struct Item {
     /// The name in the file.
     pub name: String,
-    /// The kind, in words.
+    /// The kind, in English words. The ones this file writes are in the
+    /// screens' catalog, so they can be looked up there.
     pub kind: String,
+    /// A trusted signer that comes with restrictions (`allowed_signers`
+    /// options).
+    pub restricted: bool,
     /// What importing would do with it.
     pub state: ItemState,
 }
@@ -276,19 +280,25 @@ impl Preview {
     }
 }
 
+/// Marks a phrase the screens show, so the catalog test finds it here (the
+/// screens look these up; this crate itself stays English).
+const fn k(phrase: &'static str) -> &'static str {
+    phrase
+}
+
 fn kind_words(kind: &str) -> &'static str {
     match kind {
-        "x25519" => "age key",
-        "mlkem768x25519" => "post-quantum age key",
-        "sshEd25519" => "SSH key (Ed25519)",
-        "sshRSA" => "SSH key (RSA)",
-        "yubikeyPiv" => "YubiKey",
-        "fido2Hmac" | "skEd25519" | "skEcdsaP256" => "security key",
-        "hardwareKey" | "hardwareTag" | "hardwareTagPQ" => "hardware key of another device",
-        "yubikeyP256" => "YubiKey recipient",
-        "tag" => "hardware key recipient",
-        "tagPQ" => "post-quantum hardware key recipient",
-        _ => "key of a kind this version does not know",
+        "x25519" => k("age key"),
+        "mlkem768x25519" => k("post-quantum age key"),
+        "sshEd25519" => k("SSH key (Ed25519)"),
+        "sshRSA" => k("SSH key (RSA)"),
+        "yubikeyPiv" => k("YubiKey"),
+        "fido2Hmac" | "skEd25519" | "skEcdsaP256" => k("security key"),
+        "hardwareKey" | "hardwareTag" | "hardwareTagPQ" => k("hardware key of another device"),
+        "yubikeyP256" => k("YubiKey recipient"),
+        "tag" => k("hardware key recipient"),
+        "tagPQ" => k("post-quantum hardware key recipient"),
+        _ => k("key of a kind this version does not know"),
     }
 }
 
@@ -343,6 +353,7 @@ pub fn preview(vault: &Vault<'_>, incoming: &p::Incoming, notes: &[records::Note
         out.keys.push(Item {
             name: record.name.clone(),
             kind: kind_words(&record.kind).to_owned(),
+            restricted: false,
             state: key_state(vault, record),
         });
     }
@@ -356,7 +367,8 @@ pub fn preview(vault: &Vault<'_>, incoming: &p::Incoming, notes: &[records::Note
         };
         out.keys.push(Item {
             name: name.clone(),
-            kind: "SSH key".to_owned(),
+            kind: k("SSH key").to_owned(),
+            restricted: false,
             state,
         });
     }
@@ -369,6 +381,7 @@ pub fn preview(vault: &Vault<'_>, incoming: &p::Incoming, notes: &[records::Note
         out.recipients.push(Item {
             name: record.name.clone(),
             kind: kind_words(&record.kind).to_owned(),
+            restricted: false,
             state,
         });
     }
@@ -378,17 +391,13 @@ pub fn preview(vault: &Vault<'_>, incoming: &p::Incoming, notes: &[records::Note
             Some(w) if vault.signers.matching(&w).is_some() => ItemState::Held,
             Some(_) => ItemState::New,
         };
-        let mut kind = record.key_type.clone();
-        if record
-            .options
-            .as_deref()
-            .is_some_and(|o| !o.trim().is_empty())
-        {
-            kind.push_str(", with restrictions");
-        }
         out.signers.push(Item {
             name: record.name.clone(),
-            kind,
+            kind: record.key_type.clone(),
+            restricted: record
+                .options
+                .as_deref()
+                .is_some_and(|o| !o.trim().is_empty()),
             state,
         });
     }
@@ -396,7 +405,8 @@ pub fn preview(vault: &Vault<'_>, incoming: &p::Incoming, notes: &[records::Note
         let held = vault.notes.as_deref().is_some_and(|n| n.holds(&note.id));
         out.notes.push(Item {
             name: note.title.clone(),
-            kind: "note".to_owned(),
+            kind: k("note").to_owned(),
+            restricted: false,
             state: if held {
                 ItemState::Held
             } else {
@@ -424,7 +434,39 @@ pub struct Summary {
     pub held: usize,
     /// Items left out because Desktop cannot hold them, or their record was
     /// damaged.
-    pub left_out: Vec<String>,
+    pub left_out: Vec<LeftOut>,
+    /// Notes left out because the notes are locked here.
+    pub notes_locked: usize,
+}
+
+/// One item an import left out, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Its name in the file.
+    pub name: String,
+    /// Its kind in English words, where that is the reason (see
+    /// [`Item::kind`]).
+    pub kind: Option<&'static str>,
+    /// Why, as a phrase in the screens' catalog.
+    pub reason: &'static str,
+}
+
+impl LeftOut {
+    fn new(name: &str, reason: &'static str) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind: None,
+            reason,
+        }
+    }
+
+    fn unusable(name: &str, kind: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            kind: Some(kind_words(kind)),
+            reason: k("not usable on a computer yet"),
+        }
+    }
 }
 
 /// A name that is not taken: `name`, `name (2)`, `name (3)`.
@@ -475,12 +517,10 @@ pub fn merge(
 
     for record in &incoming.identities {
         match p::import_identity(record) {
-            Err(_) => done.left_out.push(format!("{} (damaged)", record.name)),
-            Ok(Imported::Unsupported(kind)) => done.left_out.push(format!(
-                "{} ({}, not usable on a computer yet)",
-                record.name,
-                kind_words(&kind)
-            )),
+            Err(_) => done.left_out.push(LeftOut::new(&record.name, k("damaged"))),
+            Ok(Imported::Unsupported(kind)) => {
+                done.left_out.push(LeftOut::unusable(&record.name, &kind));
+            }
             Ok(Imported::Age { recipient, secret }) => {
                 if vault.store.knows(&recipient) {
                     done.held += 1;
@@ -507,11 +547,8 @@ pub fn merge(
 
     for record in &incoming.recipients {
         let Some(recipient) = p::recipient_string(record) else {
-            done.left_out.push(format!(
-                "{} ({}, not usable on a computer yet)",
-                record.name,
-                kind_words(&record.kind)
-            ));
+            done.left_out
+                .push(LeftOut::unusable(&record.name, &record.kind));
             continue;
         };
         if book_knows(vault.book, &recipient) {
@@ -523,13 +560,13 @@ pub fn merge(
         });
         match vault.book.add(&name, &recipient, None) {
             Ok(()) => done.recipients += 1,
-            Err(_) => done.left_out.push(format!("{} (damaged)", record.name)),
+            Err(_) => done.left_out.push(LeftOut::new(&record.name, k("damaged"))),
         }
     }
 
     for (i, record) in incoming.signers.iter().enumerate() {
         let Some(wire) = signer_wire(record) else {
-            done.left_out.push(format!("{} (damaged)", record.name));
+            done.left_out.push(LeftOut::new(&record.name, k("damaged")));
             continue;
         };
         if vault.signers.matching(&wire).is_some() {
@@ -555,7 +592,7 @@ pub fn merge(
             done.signers += 1;
         } else {
             done.left_out
-                .push(format!("{} (signer not readable)", record.name));
+                .push(LeftOut::new(&record.name, k("signer not readable")));
         }
     }
 
@@ -568,8 +605,7 @@ pub fn merge(
             }
         }
     } else if !notes.is_empty() {
-        done.left_out
-            .push(format!("{} notes (notes are locked)", notes.len()));
+        done.notes_locked = notes.len();
     }
     Ok(done)
 }
@@ -581,7 +617,7 @@ fn add_signing_key(
     done: &mut Summary,
 ) -> Result<()> {
     if ssh_fingerprint(openssh).is_none() {
-        done.left_out.push(format!("{name} (damaged)"));
+        done.left_out.push(LeftOut::new(name, k("damaged")));
         return Ok(());
     }
     if signing_known(vault.signing, openssh) {
@@ -594,7 +630,9 @@ fn add_signing_key(
     match vault.signing.import(&label, openssh, None, None) {
         Ok(_) => done.signing_keys += 1,
         Err(e @ crate::CoreError::Io { .. }) => return Err(e),
-        Err(_) => done.left_out.push(format!("{name} (not a signing key)")),
+        Err(_) => done
+            .left_out
+            .push(LeftOut::new(name, k("not a signing key"))),
     }
     Ok(())
 }

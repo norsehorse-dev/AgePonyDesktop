@@ -1,0 +1,51 @@
+# Strings in the screens code that are never shown as interface text
+# (identifiers, file names, formats). One per line; \n for a line break.
+AgePony Desktop
+-----BEGIN AGE ENCRYPTED FILE-----
+AGEPONY:XFER1/… or age1pq1…
+-----BEGIN AGE ENCRYPTED FILE----- or AGE-SECRET-KEY-1…
+{count} age {} from AgePony Desktop, {}.
+NOT protected: anyone who reads this sheet has the keys.
+Protected by a passphrase that is not on this sheet. Without it the sheet is useless.
+To restore: AgePony, Settings, Paper backup, then scan the code or type the text.
+Too many keys for one QR code: restore by typing the text.
+AgePony paper backup
+AgePony Desktop {}
+serde, serde_json
+rfd, directories, anyhow
+⚠ {name} — {why}
+PGPony
+PassPony
+VaultPony
+QuorumPony
+ScrubPony
+RelayPony
+CarrierPony
+BurnPony
+iPhone · Android · macOS · Windows · Linux
+Android
+Android · macOS · Linux
+iPhone · Android
+{name}  ·  {key_type}
+-----BEGIN SSH SIGNATURE-----
+⚠ {name}: {why}
+AgePony
+{stem} ({n}){ext}
+Inter
+InterSemiBold
+JetBrainsMono
+Lucide
+HashPony
+StegPony
+TapPony
+InterCyrillic
+InterSemiBoldCyrillic
+JetBrainsMonoCyrillic
+NotoSansSC
+SystemCJK
+/System/Library/Fonts/Hiragino Sans GB.ttc
+/System/Library/Fonts/STHeiti Light.ttc
+/Library/Fonts/Arial Unicode.ttf
+rqrr, image, sys-locale, ttf-parser
+Inter, JetBrains Mono, Noto Sans SC, Lucide
+SIL Open Font License 1.1 (Lucide: ISC)
