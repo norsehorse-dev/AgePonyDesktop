@@ -41,17 +41,14 @@ pub const TEAL_INK: Color32 = Color32::from_rgb(0x0A, 0x4F, 0x4D);
 
 /// Destructive and error affordances.
 ///
-/// Magenta, not red. This is PGPony's primary, borrowed on purpose: "dangerous"
-/// should read as a different *mode*, and a warm red fights the cool teal range
-/// everywhere else. Carried over from `AgePonyColors.swift`.
-pub const DANGER: Color32 = Color32::from_rgb(0xC0, 0x46, 0xDC);
+/// The phones' error red (`ErrorDark` in the Android theme), so a warning
+/// reads the same on every AgePony. This is the tone for dark surfaces and
+/// tinted fills.
+pub const DANGER: Color32 = Color32::from_rgb(0xF2, 0x67, 0x5E);
 
-/// Destructive text on a light surface.
-///
-/// `DANGER` itself is tuned to sit on dark and on tinted fills; against white at
-/// 14px it drops to roughly 4:1, which is borderline. This is the same hue
-/// darkened enough to read comfortably.
-pub const DANGER_INK: Color32 = Color32::from_rgb(0x8E, 0x27, 0xA6);
+/// Destructive text on a light surface: the phones' `ErrorLight`, which
+/// keeps its contrast against white where [`DANGER`] would not.
+pub const DANGER_INK: Color32 = Color32::from_rgb(0xBA, 0x1A, 0x1A);
 
 /// Primary action colour.
 pub const ACCENT: Color32 = TEAL_CORE;
@@ -1010,8 +1007,8 @@ pub fn card_fill(ui: &Ui) -> Color32 {
 
 /// The destructive colour that reads on the current theme.
 ///
-/// [`DANGER`] is tuned for dark and for tinted fills; against a white card it
-/// drops to about 4:1, which is borderline at 14px.
+/// [`DANGER`] is tuned for dark and for tinted fills; a white card takes the
+/// darker [`DANGER_INK`].
 #[must_use]
 pub fn danger_ink(ui: &Ui) -> Color32 {
     if ui.visuals().dark_mode {
@@ -1156,7 +1153,7 @@ pub fn secondary_button(ui: &mut Ui, text: &str) -> Response {
     brand_button(ui, text, ButtonKind::Secondary, true)
 }
 
-/// The destructive button: 10% magenta fill, magenta text.
+/// The destructive button: a faint red fill, red text.
 pub fn destructive_button(ui: &mut Ui, text: &str) -> Response {
     brand_button(ui, text, ButtonKind::Destructive, true)
 }
