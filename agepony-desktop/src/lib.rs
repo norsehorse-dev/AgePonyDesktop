@@ -14,6 +14,7 @@ pub mod app;
 pub mod cli;
 pub mod mark;
 pub mod panels;
+pub mod paper;
 pub mod platform;
 pub mod qr;
 pub mod tasks;

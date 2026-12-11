@@ -135,6 +135,20 @@ pub enum CoreError {
     /// user.
     #[error("{0}")]
     Folder(String),
+
+    /// A key transfer, backup or paper backup could not be read or written;
+    /// the message is for the user.
+    #[error("{0}")]
+    Portability(String),
+
+    /// A direct (local network) key transfer did not go through.
+    #[error("{message}")]
+    Transfer {
+        /// Which way it failed, for the screen to act on.
+        reason: crate::transfer::Reason,
+        /// The same in words.
+        message: String,
+    },
 }
 
 /// Convenience alias.

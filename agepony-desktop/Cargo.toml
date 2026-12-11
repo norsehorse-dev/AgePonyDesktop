@@ -73,6 +73,10 @@ anyhow = "1"
 serde.workspace = true
 serde_json.workspace = true
 qrcode = { version = "0.14.1", default-features = false }
+# Reading a QR code out of a screenshot or a scan (3.0.0: a phone's receive
+# code, a paper backup). Both decode in memory; neither touches a network.
+rqrr = { version = "0.10", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 # The window handle, for screen-capture protection (3.0.0, platform.rs).
 raw-window-handle = "0.6"
 

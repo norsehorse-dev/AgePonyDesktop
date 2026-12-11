@@ -134,6 +134,24 @@ pub fn generate() -> Result<Generated> {
     })
 }
 
+/// The public line and fingerprint of an existing composite key, from its
+/// stored seed block: what a restore needs to put the key back in the store.
+///
+/// # Errors
+/// [`CoreError::InvalidIdentity`] if `secret` is not a seed block.
+pub fn describe(secret: &str) -> Result<Generated> {
+    let (mldsa_seed, ed_seed) = parse_secret(secret)?;
+    let km = from_seeds(&mldsa_seed, &ed_seed)?;
+    let mut sk = Vec::with_capacity(64);
+    sk.extend_from_slice(&mldsa_seed);
+    sk.extend_from_slice(&ed_seed);
+    Ok(Generated {
+        public_line: km.public_line,
+        fingerprint: km.fingerprint,
+        secret: pem_wrap(&BASE64.encode(&sk)),
+    })
+}
+
 fn pem_wrap(b64: &str) -> String {
     let mut out = format!("-----BEGIN {SEED_MARKER}-----\n");
     for chunk in b64.as_bytes().chunks(70) {

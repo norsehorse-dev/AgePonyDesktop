@@ -718,6 +718,8 @@ pub struct App {
     pub sign: SignState,
     /// Migration (upgrade-to-quantum-safe) state.
     pub migrate: MigrateState,
+    /// Backup, key transfer and paper backup (Settings).
+    pub moving: crate::panels::moving::MovingUi,
     /// The identity store.
     pub store: Store,
     /// The signing-key store (OpenSSH keys AgePony can sign with).
@@ -894,6 +896,7 @@ impl App {
             recipients: RecipientsUi::default(),
             sign: SignState::default(),
             migrate: MigrateState::default(),
+            moving: crate::panels::moving::MovingUi::default(),
             store,
             signing_store,
             signers,
@@ -966,6 +969,8 @@ impl App {
         self.identities.passphrase.zeroize();
         self.identities.import_passphrase.zeroize();
         self.identities.pending_port = None;
+        // Closes a receive session's port and drops its one-time key too.
+        self.moving = crate::panels::moving::MovingUi::default();
         self.notes_ui.clear_secrets();
         // Searches are typed titles; they go too.
         self.notes_ui.search.zeroize();
@@ -1560,6 +1565,12 @@ impl eframe::App for App {
         });
 
         egui::CentralPanel::default().show(ui, |ui| {
+            // Leaving Settings ends a backup, a transfer or a receive session:
+            // the port closes and what was typed is dropped.
+            if self.tab != Tab::Settings && self.moving.view.is_some() {
+                self.moving = crate::panels::moving::MovingUi::default();
+                self.forget_text_history();
+            }
             egui::ScrollArea::vertical().show(ui, |ui| match self.tab {
                 Tab::Age => {
                     crate::theme::screen_head(

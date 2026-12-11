@@ -82,3 +82,44 @@ fn core_has_no_networking_crates() {
 fn desktop_has_no_networking_crates() {
     assert_clean("agepony-desktop");
 }
+
+/// The one place a socket is opened is `transfer.rs`, the local-network route
+/// of a key transfer the user asks for. Nothing else in either crate may
+/// reach for `std::net`; the screen that drives a transfer may name the
+/// address types it hands to that module.
+#[test]
+fn only_the_transfer_module_opens_sockets() {
+    const SOCKETS: &[&str] = &["TcpStream", "TcpListener", "UdpSocket", "ToSocketAddrs"];
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    walk(&root.join("src"), &mut files);
+    walk(&root.join("../agepony-desktop/src"), &mut files);
+    assert!(files.len() > 30, "the source tree was not found");
+    for file in files {
+        let text = std::fs::read_to_string(&file).unwrap();
+        if file.ends_with("agepony-core/src/transfer.rs") {
+            continue;
+        }
+        let is_screen = file.ends_with("agepony-desktop/src/panels/moving.rs");
+        for word in SOCKETS {
+            assert!(!text.contains(word), "{} uses {word}", file.display());
+        }
+        if !is_screen {
+            assert!(
+                !text.contains("std::net"),
+                "{} uses std::net",
+                file.display()
+            );
+        }
+    }
+}

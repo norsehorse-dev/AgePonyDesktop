@@ -396,3 +396,116 @@ proptest! {
         let _ = agepony_core::recipient::parse(&format!("age1tagpq1{s}"));
     }
 }
+
+// ---- moving keys (3.0.0 RC5) ----------------------------------------------
+
+/// A valid transfer tarball to corrupt.
+fn sample_transfer() -> Vec<u8> {
+    use agepony_core::portability as p;
+    let id = age::x25519::Identity::generate();
+    let secret = {
+        use age::secrecy::ExposeSecret as _;
+        id.to_string().expose_secret().to_owned()
+    };
+    let record = p::identity_record("Key", &secret, 1).unwrap();
+    p::pack_transfer(&p::Bundle {
+        identities_txt: format!("# name: Key\n{secret}\n"),
+        ssh_keys: vec![("k".to_owned(), "not a key".to_owned())],
+        metadata_json: p::metadata_json(vec![record], vec![], vec![]).unwrap(),
+    })
+    .unwrap()
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(96))]
+
+    /// A transfer or backup is whatever the sender packed. Opening one, and
+    /// reading every record in it, must survive anything.
+    #[test]
+    fn transfer_and_backup_readers_never_panic(
+        data in proptest::collection::vec(any::<u8>(), 0..4096),
+    ) {
+        use agepony_core::portability as p;
+        if let Ok(bundle) = p::unpack_transfer(&data) {
+            let _ = p::read_bundle(&bundle);
+        }
+        if let Ok(backup) = p::unpack_backup(&data) {
+            let _ = p::read_bundle(&backup.keys);
+            let _ = p::read_notes(&backup.notes_json);
+            let _ = p::read_settings(&backup.settings_json);
+        }
+        let _ = p::transfer_code(&data);
+    }
+
+    /// The same, starting from a real transfer with a few bytes changed, so
+    /// the readers get past the first check.
+    #[test]
+    fn a_corrupted_transfer_never_panics(
+        flips in proptest::collection::vec((any::<usize>(), any::<u8>()), 1..6),
+    ) {
+        use agepony_core::portability as p;
+        let mut data = sample_transfer();
+        for (at, value) in flips {
+            let i = at % data.len();
+            data[i] = value;
+        }
+        if let Ok(bundle) = p::unpack_transfer(&data) {
+            let incoming = p::read_bundle(&bundle);
+            for record in &incoming.identities {
+                let _ = p::import_identity(record);
+            }
+        }
+    }
+
+    /// Records are JSON from another device: any text in any field.
+    #[test]
+    fn records_with_any_fields_never_panic(
+        kind in ".{0,16}", public in ".{0,64}", private in ".{0,64}", name in ".{0,32}",
+    ) {
+        use agepony_core::portability as p;
+        let json = serde_json::json!({
+            "format": "agepony.com/transfer v1",
+            "identities": [{"id": "i", "name": name, "type": kind,
+                "publicKeyB64": public, "privateKeyB64": private, "createdAt": 1}],
+            "recipients": [{"id": "r", "name": name, "type": kind,
+                "publicKeyB64": public, "source": "pasteAge", "createdAt": 1}],
+            "signers": [{"id": "s", "name": name, "keyType": kind,
+                "publicKeyWireB64": public, "source": "pasteKey", "createdAt": 1}],
+        })
+        .to_string();
+        let incoming = p::read_bundle(&p::Bundle {
+            identities_txt: private.clone(),
+            ssh_keys: vec![(name.clone(), private.clone())],
+            metadata_json: json,
+        });
+        for record in &incoming.identities {
+            let _ = p::import_identity(record);
+        }
+        for record in &incoming.recipients {
+            let _ = p::recipient_string(record);
+        }
+    }
+
+    /// A receive code is typed, pasted or read from a photo.
+    #[test]
+    fn a_receive_code_with_any_text_never_panics(s in ".*") {
+        use agepony_core::transfer::Invite;
+        let _ = Invite::is_invite(&s);
+        if let Ok(invite) = Invite::decode(&s) {
+            // What decodes, encodes back to something that decodes the same.
+            prop_assert_eq!(Invite::decode(&invite.encode()).unwrap(), invite);
+        }
+        let _ = Invite::decode(&format!("AGEPONY:XFER1/{s}"));
+    }
+
+    /// Paper backup text is typed in by hand.
+    #[test]
+    fn paper_backup_text_never_panics(s in ".*") {
+        use agepony_core::portability as p;
+        let _ = p::secret_keys(&s);
+        let _ = agepony_core::moving::read_identity_file(&s);
+        if p::paper_is_sealed(&s) {
+            let _ = p::open_paper(&s, age::secrecy::SecretString::from("x".to_owned()));
+        }
+    }
+}

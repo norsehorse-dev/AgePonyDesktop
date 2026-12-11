@@ -261,6 +261,60 @@ impl Store {
         self.insert(label, &ported.recipient, &secret, ported.kind, passphrase)
     }
 
+    /// The secret key line of an identity, for a backup, a transfer or a paper
+    /// backup. The caller decides whether it may leave; this only reads it.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::PassphraseRequired`] for a protected identity with no
+    /// passphrase given, [`CoreError::Decrypt`] for a wrong one.
+    pub fn secret_line(
+        &self,
+        id: &str,
+        passphrase: Option<&SecretString>,
+    ) -> Result<Zeroizing<String>> {
+        let entry = self.get(id).ok_or(CoreError::NoSuchIdentity)?;
+        let text = crate::identity::load_text_maybe_encrypted(&self.path_for(entry), passphrase)?;
+        Ok(Zeroizing::new(first_secret_line(&text)?))
+    }
+
+    /// Whether this recipient's identity is already here, the recycle bin
+    /// included: an import skips a key it already holds.
+    #[must_use]
+    pub fn knows(&self, recipient: &str) -> bool {
+        self.index.entries.iter().any(|e| e.recipient == recipient)
+            || self
+                .index
+                .trashed
+                .iter()
+                .any(|t| t.entry.recipient == recipient)
+    }
+
+    /// Add an identity from its secret key line (a restore or a transfer).
+    /// It never becomes the active identity by itself.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::InvalidIdentity`] if the line is not a key this app
+    /// reads, or [`CoreError::DuplicateLabel`].
+    pub fn add_secret(
+        &mut self,
+        label: &str,
+        secret_line: &str,
+        passphrase: Option<&SecretString>,
+    ) -> Result<Entry> {
+        let (kind, recipient) = describe_identity_text(secret_line)?;
+        let active = self.index.active.clone();
+        let entry = self.insert(label, &recipient, secret_line.trim(), kind, passphrase)?;
+        // insert() makes the first identity active; an imported one only
+        // becomes active when there was none to begin with.
+        if active.is_some() && self.index.active != active {
+            self.index.active = active;
+            self.save()?;
+        }
+        Ok(entry)
+    }
+
     /// Whether the store already holds an identity with this recipient.
     ///
     /// Porting the same phone twice is an easy mistake; this is what lets the

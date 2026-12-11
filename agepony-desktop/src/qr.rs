@@ -101,3 +101,113 @@ pub fn render(ctx: &Context, name: &str, text: &str) -> Option<Rendered> {
         encoded,
     })
 }
+
+/// The modules of a QR code for `text` exactly as given (byte mode), for
+/// text that cannot be upper-cased: a paper backup's armor. Returns the width
+/// in modules and one flag per module, dark is `true`. `None` if it does not
+/// fit a code.
+#[must_use]
+pub fn modules_exact(text: &str) -> Option<(usize, Vec<bool>)> {
+    let code =
+        qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::L).ok()?;
+    let dark = code
+        .to_colors()
+        .iter()
+        .map(|c| matches!(c, qrcode::Color::Dark))
+        .collect();
+    Some((code.width(), dark))
+}
+
+/// Read the first QR code found in an image file (a screenshot, a scan, a
+/// photo). `None` when the file is not a PNG or JPEG, or holds no readable
+/// code.
+#[must_use]
+pub fn decode_image(path: &std::path::Path) -> Option<String> {
+    // A photo is a few megabytes; anything far past that is not one.
+    const MAX_FILE: u64 = 64 * 1024 * 1024;
+    if std::fs::metadata(path).ok()?.len() > MAX_FILE {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    decode_image_bytes(&bytes)
+}
+
+/// [`decode_image`] over bytes already in memory.
+#[must_use]
+pub fn decode_image_bytes(bytes: &[u8]) -> Option<String> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(12_000);
+    limits.max_image_height = Some(12_000);
+    limits.max_alloc = Some(512 * 1024 * 1024);
+    reader.limits(limits);
+    let luma = reader.decode().ok()?.into_luma8();
+    let (w, h) = (luma.width() as usize, luma.height() as usize);
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| {
+        luma.get_pixel(x as u32, y as u32).0[0]
+    });
+    prepared
+        .detect_grids()
+        .into_iter()
+        .find_map(|grid| grid.decode().ok().map(|(_, text)| text))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests {
+    use super::*;
+
+    fn png_of(text: &str, scale: usize) -> Vec<u8> {
+        let (n, dark) = modules_exact(text).unwrap();
+        let quiet = 4;
+        let side = (n + quiet * 2) * scale;
+        let mut img = image::GrayImage::from_pixel(side as u32, side as u32, image::Luma([255]));
+        for (i, d) in dark.iter().enumerate() {
+            if *d {
+                let (mx, my) = (i % n + quiet, i / n + quiet);
+                for y in 0..scale {
+                    for x in 0..scale {
+                        img.put_pixel(
+                            (mx * scale + x) as u32,
+                            (my * scale + y) as u32,
+                            image::Luma([0]),
+                        );
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        image::DynamicImage::ImageLuma8(img)
+            .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_code_survives_being_drawn_and_read_back() {
+        // Mixed case and line breaks: what a paper backup's armor looks like.
+        let armor = "-----BEGIN AGE ENCRYPTED FILE-----\nYWdlLWVuY3J5cHRpb24ub3JnL3YxCi0+IHNjcnlwdCBh\n-----END AGE ENCRYPTED FILE-----\n";
+        assert_eq!(
+            decode_image_bytes(&png_of(armor, 4)).as_deref(),
+            Some(armor)
+        );
+        // A phone's receive code with a post-quantum recipient: about 2000
+        // characters, the densest code the app ever has to read.
+        let recipient = agepony_core::identity::generate_pq()
+            .unwrap()
+            .to_public()
+            .unwrap()
+            .to_string();
+        let invite = format!(
+            "AGEPONY:XFER1/{}/000102030405060708090A0B0C0D0E0F/49152/192.168.1.20",
+            recipient.to_uppercase()
+        );
+        assert_eq!(
+            decode_image_bytes(&png_of(&invite, 3)).as_deref(),
+            Some(invite.as_str())
+        );
+        assert!(decode_image_bytes(b"not an image").is_none());
+    }
+}

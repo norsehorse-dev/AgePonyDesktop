@@ -3,6 +3,7 @@
 pub mod files;
 pub mod identities;
 pub mod lock;
+pub mod moving;
 pub mod notes;
 pub mod recipients;
 pub mod settings;

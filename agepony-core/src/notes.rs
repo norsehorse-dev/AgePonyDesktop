@@ -33,6 +33,17 @@ const AAD: &[u8] = b"agepony.com/notes-index v1";
 /// How long a deleted note waits in Recently deleted.
 pub const TRASH_RETENTION_DAYS: u64 = 30;
 
+/// A fresh cross-device id for a note: 128 random bits as hex.
+fn new_uid() -> String {
+    let mut b = [0_u8; 16];
+    // Unique is what matters; if the OS has no randomness to give, the time
+    // still tells two notes apart.
+    if getrandom::fill(&mut b).is_err() {
+        return format!("note-{}", crate::clock::now_rfc3339());
+    }
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 /// One note's metadata. The body is not here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Note {
@@ -44,6 +55,11 @@ pub struct Note {
     pub created: String,
     /// RFC 3339 UTC, last edit.
     pub updated: String,
+    /// An id that stays the same across devices: the note's id in a backup,
+    /// which is what a restore skips by. `id` cannot serve, being a sequential
+    /// file stem that two computers both start from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uid: Option<String>,
 }
 
 /// A deleted note waiting to be restored or purged.
@@ -285,9 +301,84 @@ impl Notes {
             title: title.trim().to_owned(),
             created: now.clone(),
             updated: now,
+            uid: Some(new_uid()),
         });
         self.save()?;
         Ok(id)
+    }
+
+    /// Every note as a backup record: title, times, and the body still sealed
+    /// under the note's own passphrase. Notes in Recently deleted are left
+    /// out. A note made before notes had a cross-device id gets one now.
+    ///
+    /// # Errors
+    ///
+    /// I/O reading a body or saving the index.
+    pub fn export_records(&mut self) -> Result<Vec<crate::portability::records::Note>> {
+        use base64::Engine as _;
+        let mut assigned = false;
+        for note in &mut self.index.notes {
+            if note.uid.is_none() {
+                note.uid = Some(new_uid());
+                assigned = true;
+            }
+        }
+        if assigned {
+            self.save()?;
+        }
+        let mut out = Vec::new();
+        for note in &self.index.notes {
+            let path = self.body_path(&note.id);
+            let body = std::fs::read(&path).map_err(crate::error::io_at(&path))?;
+            out.push(crate::portability::records::Note {
+                id: note.uid.clone().unwrap_or_else(|| note.id.clone()),
+                title: note.title.clone(),
+                body_ciphertext_b64: base64::engine::general_purpose::STANDARD.encode(body),
+                created_at: crate::portability::millis_of(&note.created),
+                updated_at: crate::portability::millis_of(&note.updated),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Whether a note with this backup id is already here, Recently deleted
+    /// included, in any letter case.
+    #[must_use]
+    pub fn holds(&self, backup_id: &str) -> bool {
+        let same = |n: &Note| {
+            n.uid
+                .as_deref()
+                .is_some_and(|u| u.eq_ignore_ascii_case(backup_id))
+        };
+        self.index.notes.iter().any(same) || self.index.trashed.iter().any(|t| same(&t.note))
+    }
+
+    /// Add a note from a backup record. The body is written as it is, still
+    /// under its own passphrase. Returns false, writing nothing, for a note
+    /// already held.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::Note`] for a body that does not decode, or I/O.
+    pub fn import_record(&mut self, record: &crate::portability::records::Note) -> Result<bool> {
+        use base64::Engine as _;
+        if self.holds(&record.id) {
+            return Ok(false);
+        }
+        let body = base64::engine::general_purpose::STANDARD
+            .decode(record.body_ciphertext_b64.trim())
+            .map_err(|_| CoreError::Note("That note's contents are damaged.".to_owned()))?;
+        let id = self.next_id();
+        crate::identity::write_private(&self.body_path(&id), &body)?;
+        self.index.notes.push(Note {
+            id,
+            title: record.title.trim().to_owned(),
+            created: crate::portability::rfc3339_of(record.created_at),
+            updated: crate::portability::rfc3339_of(record.updated_at),
+            uid: Some(record.id.clone()),
+        });
+        self.save()?;
+        Ok(true)
     }
 
     /// Open a note's body with its passphrase.

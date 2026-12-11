@@ -17,7 +17,9 @@
 //! - [`pq`] — the standardised `mlkem768x25519` recipient (Phase 4)
 //! - [`piv`] — the `piv-p256` (`age1yubikey1…`) recipient
 //! - [`folder`] — encrypting a whole folder and unpacking one
+//! - [`moving`] — gathering the stores into a backup or transfer, and merging one in
 //! - [`naming`] — "Hide file name": the name stanza and the name rules
+//! - [`portability`] — key transfer, full backup and paper backup, in the phones' formats
 //! - [`tagv2`] — tag recipients (`age1tag1…`, `age1tagpq1…`) as age 1.4 writes them
 //! - [`lock`] — the app lock and duress PIN
 //! - [`notes`] — notes, titles sealed under the lock
@@ -47,10 +49,12 @@ pub mod folder;
 pub mod identity;
 pub mod lock;
 pub mod migrate;
+pub mod moving;
 pub mod naming;
 pub mod notes;
 pub mod passphrase;
 pub mod piv;
+pub mod portability;
 pub mod porting;
 pub mod pq;
 pub mod recipient;
@@ -58,6 +62,7 @@ pub mod signed;
 pub mod signing;
 pub mod store;
 pub mod tagv2;
+pub mod transfer;
 pub mod vault;
 
 pub use error::{CoreError, Result};

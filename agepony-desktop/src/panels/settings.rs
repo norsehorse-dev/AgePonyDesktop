@@ -11,6 +11,10 @@ use crate::{tasks, theme};
 
 /// Draw the screen.
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
+    if app.moving.view.is_some() {
+        crate::panels::moving::show(app, ui);
+        return;
+    }
     theme::screen_head(
         ui,
         "Settings",
@@ -87,6 +91,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             tasks::reveal(&app.config_dir.join("identities.json"));
         }
     });
+
+    // ---- backup, transfer, paper ----------------------------------------
+    crate::panels::moving::entry_card(app, ui);
 
     // ---- migration -------------------------------------------------------
     migration_section(app, ui);

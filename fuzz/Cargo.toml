@@ -68,3 +68,10 @@ path = "fuzz_targets/named_bundle.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "portability"
+path = "fuzz_targets/portability.rs"
+test = false
+doc = false
+bench = false

@@ -234,6 +234,19 @@ impl SigningStore {
         source_passphrase: Option<&SecretString>,
         protect_passphrase: Option<&SecretString>,
     ) -> Result<SigningEntry> {
+        // AgePony's own post-quantum signing key is a seed block, not an
+        // OpenSSH key: it comes back from a backup or a transfer this way.
+        if super::mldsa::is_mldsa_private(openssh_text) {
+            let g = super::mldsa::describe(openssh_text)?;
+            return self.insert(
+                label,
+                &g.public_line,
+                &g.fingerprint,
+                SigningKind::MldsaEd25519,
+                &g.secret,
+                protect_passphrase,
+            );
+        }
         let parsed =
             PrivateKey::from_openssh(openssh_text).map_err(|_| CoreError::InvalidIdentity)?;
 
@@ -388,6 +401,22 @@ impl SigningStore {
         let openssh =
             crate::identity::load_text_maybe_encrypted(&self.path_for(entry), passphrase)?;
         super::sign_detached(&openssh, message, namespace)
+    }
+
+    /// A signing key as unencrypted OpenSSH private-key text, for a backup or
+    /// a transfer.
+    ///
+    /// # Errors
+    ///
+    /// [`CoreError::PassphraseRequired`] for a protected key with no
+    /// passphrase given, [`CoreError::Decrypt`] for a wrong one.
+    pub fn openssh_text(
+        &self,
+        id: &str,
+        passphrase: Option<&SecretString>,
+    ) -> Result<zeroize::Zeroizing<String>> {
+        let entry = self.get(id).ok_or(CoreError::NoSuchIdentity)?;
+        crate::identity::load_text_maybe_encrypted(&self.path_for(entry), passphrase)
     }
 
     /// Delete every signing key and its key material — part of the panic wipe.
